@@ -165,8 +165,78 @@ function parseSTKCallback(callbackBody) {
   return result;
 }
 
+
+// ─── Configuration checks ──────────────────────────────────────────────────
+// Collecting money (STK Push) needs the Lipa na M-Pesa keys; paying out (B2C) needs the B2C initiator too.
+function isConfigured() {
+  return !!(process.env.MPESA_CONSUMER_KEY && process.env.MPESA_CONSUMER_SECRET && process.env.MPESA_SHORTCODE && process.env.MPESA_PASSKEY && process.env.MPESA_CALLBACK_URL);
+}
+function b2cConfigured() {
+  return !!(isConfigured() && process.env.MPESA_INITIATOR_NAME && process.env.MPESA_SECURITY_CREDENTIAL);
+}
+
+// Secret path segment for M-Pesa result callbacks, so nobody else can post fake results
+function callbackToken(kind) {
+  const secret = process.env.MPESA_CALLBACK_SECRET || process.env.JWT_SECRET || "servicehub";
+  return require("crypto").createHmac("sha256", secret).update("mpesa:" + kind).digest("hex").slice(0, 32);
+}
+function callbackBase() {
+  try { return new URL(process.env.MPESA_CALLBACK_URL).origin; } catch (e) { return "https://servicehub.co.ke"; }
+}
+
+// ─── B2C (pay a provider or refund a client to their M-Pesa) ───────────────
+async function b2cPayment({ phone, amount, remarks, occasion }) {
+  const accessToken = await getAccessToken();
+  const base = callbackBase();
+  const payload = {
+    OriginatorConversationID: require("crypto").randomUUID(),
+    InitiatorName: process.env.MPESA_INITIATOR_NAME,
+    SecurityCredential: process.env.MPESA_SECURITY_CREDENTIAL,
+    CommandID: "BusinessPayment",
+    Amount: Math.floor(amount),
+    PartyA: process.env.MPESA_B2C_SHORTCODE || process.env.MPESA_SHORTCODE,
+    PartyB: normalisePhone(phone),
+    Remarks: String(remarks || "ServiceHub payout").slice(0, 100),
+    QueueTimeOutURL: `${base}/api/payments/mpesa/b2c/timeout/${callbackToken("b2c")}`,
+    ResultURL: `${base}/api/payments/mpesa/b2c/result/${callbackToken("b2c")}`,
+    Occasion: String(occasion || "").slice(0, 100),
+  };
+  const response = await axios.post(getUrls().b2c, payload, {
+    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+    timeout: 20000,
+  });
+  return { ...response.data, OriginatorConversationID: response.data.OriginatorConversationID || payload.OriginatorConversationID };
+}
+
+function parseB2CResult(body) {
+  const r = (body && body.Result) || {};
+  const out = {
+    resultCode: Number(r.ResultCode),
+    resultDesc: r.ResultDesc || "",
+    success: Number(r.ResultCode) === 0,
+    conversationId: r.ConversationID || null,
+    originatorConversationId: r.OriginatorConversationID || null,
+    transactionId: r.TransactionID || null,
+    amount: null,
+    receiver: null,
+  };
+  const items = (r.ResultParameters && r.ResultParameters.ResultParameter) || [];
+  (Array.isArray(items) ? items : [items]).forEach((i) => {
+    if (!i) return;
+    if (i.Key === "TransactionAmount") out.amount = Number(i.Value);
+    if (i.Key === "TransactionReceipt") out.transactionId = i.Value || out.transactionId;
+    if (i.Key === "ReceiverPartyPublicName") out.receiver = i.Value;
+  });
+  return out;
+}
+
 module.exports = {
   initiateSTKPush,
+  b2cPayment,
+  parseB2CResult,
+  isConfigured,
+  b2cConfigured,
+  callbackToken,
   querySTKPush,
   parseSTKCallback,
   normalisePhone,

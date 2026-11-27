@@ -203,6 +203,7 @@ router.post("/jobs/:id/cancel", async (req, res) => {
     const ref = col(C().JOBS).doc(req.params.id);
     const doc = await ref.get();
     if (!doc.exists) return res.status(404).json({ success: false, message: "Job not found" });
+    if (["held", "pending"].includes(doc.data().paymentStatus)) return res.status(409).json({ success: false, message: "This job has money held in escrow. Open Payments and refund or release it first." });
     const now = new Date().toISOString();
     const reason = String((req.body && req.body.reason) || "Removed by ServiceHub admin").slice(0, 300);
     await ref.update({ status: "cancelled", cancelledAt: now, cancelledBy: "admin", cancelReason: reason, updatedAt: now });
@@ -252,6 +253,57 @@ router.patch("/messages/:id", async (req, res) => {
     res.json({ success: true });
   } catch (e) {
     res.status(500).json({ success: false, message: "Could not update this message" });
+  }
+});
+
+// ── Escrow payments ─────────────────────────────────────────────────────
+const escrow = require("../services/escrow");
+router.get("/payments", async (req, res) => {
+  try {
+    const list = (await all(C().PAYMENTS)).filter((p) => p.type === "escrow").sort(byNewest);
+    const sum = (f) => list.filter(f).reduce((n, p) => n + (Number(p.amount) || 0), 0);
+    const fees = list.filter((p) => ["releasing", "payout-processing", "payout-pending", "paid-out"].includes(p.status)).reduce((n, p) => n + (Number(p.commission) || 0), 0);
+    res.json({ success: true, config: escrow.publicConfig(), summary: {
+      held: sum((p) => p.status === "held"), heldCount: list.filter((p) => p.status === "held").length,
+      disputes: list.filter((p) => p.status === "held" && p.disputed).length,
+      payoutsDue: list.filter((p) => p.status === "payout-pending").reduce((n, p) => n + (Number(p.providerAmount) || 0), 0),
+      refundsDue: sum((p) => p.status === "refund-pending"),
+      commission: fees, paidOut: list.filter((p) => p.status === "paid-out").reduce((n, p) => n + (Number(p.providerAmount) || 0), 0),
+    }, payments: list.slice(0, 500) });
+  } catch (e) {
+    console.error("Admin payments error:", e);
+    res.status(500).json({ success: false, message: "Could not load payments" });
+  }
+});
+router.post("/payments/:id/:action", async (req, res) => {
+  try {
+    const d = await col(C().PAYMENTS).doc(req.params.id).get();
+    if (!d.exists) return res.status(404).json({ success: false, message: "Payment not found" });
+    const p = d.data(), by = { uid: req.user.uid, name: (req.admin && req.admin.name) || "Admin" };
+    const note = String((req.body && (req.body.reason || req.body.reference)) || "").slice(0, 300);
+    let r;
+    switch (req.params.action) {
+      case "release": {
+        const job = await col(C().JOBS).doc(p.jobId).get();
+        if (job.exists && job.data().status !== "completed") {
+          await require("./jobs").completeJob(job, job.data(), by, "Released by ServiceHub" + (note ? ": " + note : ""));
+          r = { ok: true };
+        } else r = await escrow.release(p.jobId, by, "Released by ServiceHub" + (note ? ": " + note : ""));
+        break;
+      }
+      case "refund": r = await escrow.refund(p.jobId, by, note || "Refunded by ServiceHub"); break;
+      case "mark-paid-out":
+      case "mark-refunded":
+        if (!note.trim()) return res.status(422).json({ success: false, message: "Enter the M-Pesa or bank reference of the payment you made" });
+        r = await escrow.markPaid(p.id, req.params.action === "mark-paid-out" ? "payout" : "refund", note, by); break;
+      case "retry": r = await escrow.retryPayout(p.id, by); break;
+      default: return res.status(404).json({ success: false, message: "Unknown action" });
+    }
+    if (!r.ok) return res.status(400).json({ success: false, message: r.message });
+    res.json({ success: true });
+  } catch (e) {
+    console.error("Admin payment action error:", e);
+    res.status(500).json({ success: false, message: "Could not update this payment" });
   }
 });
 

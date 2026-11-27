@@ -84,16 +84,19 @@ app.get("/health", (req, res) => {
     firebaseWebKey: Boolean(process.env.FIREBASE_WEB_API_KEY),
     // Calls need a TURN relay to carry audio over Kenyan mobile data (see utils/ice.js)
     callsTurn: turnProvider() || false,
+    // Escrow is on only when the M-Pesa keys are set; automatic payouts also need the B2C initiator
+    payments: require("./services/escrow").publicConfig(),
     timestamp: new Date().toISOString(),
   });
 });
 
 // ── API ────────────────────────────────────────────────────────────────────
+// Payments (escrow) are mounted before the general rate limit so M-Pesa callbacks are never throttled
+app.use("/api/payments", require("./routes/payments"));
 app.use("/api", apiLimiter);
 app.use("/api/auth",     authLimiter, authRoutes);
 app.use("/api/jobs",     jobRoutes);
 app.use("/api/quotes",   quoteRoutes);
-// Payments are switched off: ServiceHub is free and does not handle money.
 app.use("/api/chat",     chatRoutes);
 app.use("/api/contact",  contactLimiter, contactRoutes);
 app.use("/api/users",    userRoutes);
@@ -142,6 +145,12 @@ server.listen(PORT, () => {
     require("./utils/clean-stored-text").cleanStoredText();
     require("./utils/push").getPublicKey().catch(() => {});
   }, 5000);
+  // Escrow upkeep: confirm payments whose M-Pesa callback was missed, and release money automatically
+  // when the provider marked the job done and the client didn't respond in time
+  const escrow = require("./services/escrow");
+  const completeJob = require("./routes/jobs").completeJob;
+  setInterval(() => escrow.recheckPending().catch((e) => console.error("Escrow recheck:", e.message)), 2 * 60 * 1000);
+  setInterval(() => escrow.autoReleaseSweep(completeJob).then((n) => n && console.log(`Escrow: auto-released ${n} job(s)`)).catch((e) => console.error("Escrow sweep:", e.message)), 30 * 60 * 1000);
 });
 
 module.exports = { app, server };

@@ -11,6 +11,7 @@ const shDate = (d) => (d ? new Date(d).toLocaleDateString("en-KE", { day: "numer
 const SH_STATUS = {
   open: ["Open for quotes", "#1565c0", "#e3f2fd"],
   "awaiting-provider": ["Waiting for provider to accept", "#6a1b9a", "#f3e5f5"],
+  "awaiting-payment": ["Awaiting payment", "#b45309", "#fff7ed"],
   "in-progress": ["In progress", "#e65100", "#fff3e0"],
   "pending-completion": ["Awaiting your confirmation", "#c0392b", "#fdecea"],
   completed: ["Completed", "#2e7d32", "#e8f5e9"],
@@ -18,6 +19,98 @@ const SH_STATUS = {
 };
 const SH_QSTATUS = { "awaiting-provider": ["Accepted · awaiting provider", "#6a1b9a", "#f3e5f5"], "declined-by-provider": ["Provider declined", "#c62828", "#ffebee"], pending: ["New", "#1565c0", "#e3f2fd"], accepted: ["Accepted", "#2e7d32", "#e8f5e9"], rejected: ["Declined", "#c62828", "#ffebee"], closed: ["Closed", "#616161", "#eeeeee"], withdrawn: ["Withdrawn", "#616161", "#eeeeee"] };
 const shChip = (map, key) => { const [t, c, b] = map[key] || [key, "#555", "#eee"]; return `<span class="sh-chip" style="color:${c};background:${b}">${shEsc(t)}</span>`; };
+
+/* ── Escrow: the client pays into ServiceHub, the provider is paid when the job is done ── */
+let shPayCfg = { escrow: false, commissionRate: 0.05, commissionPercent: 5, autoReleaseDays: 7 };
+fetch((typeof API_BASE !== "undefined" ? API_BASE : "/api") + "/payments/config").then((r) => r.json()).then((d) => { if (d && d.success) shPayCfg = d; }).catch(() => {});
+const shNet = (amount) => Math.round(Number(amount || 0)) - Math.round(Number(amount || 0) * (shPayCfg.commissionRate || 0));
+const SH_PAY = {
+  held: ["Paid · held in escrow", "#1b5e20", "#e8f5e9"], pending: ["Payment going through", "#b45309", "#fff7ed"], failed: ["Payment not completed", "#c62828", "#ffebee"],
+  released: ["Released to provider", "#1565c0", "#e3f2fd"], "paid-out": ["Paid to provider", "#2e7d32", "#e8f5e9"], refunded: ["Refunded", "#616161", "#eeeeee"],
+};
+function shPayLine(job, forProvider) {
+  const ps = job.paymentStatus, amt = shKES(job.acceptedAmount);
+  if (ps === "held") return forProvider
+    ? `<div class="sh-assigned" style="background:#e8f5e9;color:#1b5e20"><i class="fas fa-shield-alt"></i> <b>${amt}</b> is secured in ServiceHub escrow. You'll receive <b>${shKES(shNet(job.acceptedAmount))}</b> (after the ${shPayCfg.commissionPercent}% ServiceHub fee) when the client confirms the job is done.${job.refundRequested ? ` <b style="color:#c62828">The client asked for a refund. ServiceHub is reviewing it.</b>` : ""}</div>`
+    : `<div class="sh-assigned" style="background:#e8f5e9;color:#1b5e20"><i class="fas fa-shield-alt"></i> <b>${amt}</b> is held safely in ServiceHub escrow. It goes to the provider only when you confirm the job is done.${job.refundRequested ? ` <b>Refund requested. ServiceHub is reviewing it.</b>` : ""}</div>`;
+  if (["released", "paid-out"].includes(ps)) return forProvider
+    ? `<div class="sh-assigned" style="background:#e3f2fd;color:#0d47a1"><i class="fas fa-money-check-alt"></i> ${ps === "paid-out" ? "Paid to you" : "Being paid to your M-Pesa"}: <b>${shKES(shNet(job.acceptedAmount))}</b> (${amt} minus the ${shPayCfg.commissionPercent}% ServiceHub fee)</div>`
+    : `<div class="sh-assigned" style="background:#e3f2fd;color:#0d47a1"><i class="fas fa-money-check-alt"></i> Your ${amt} payment was released to the provider.</div>`;
+  if (ps === "refunded") return `<div class="sh-assigned" style="background:#eeeeee;color:#424242"><i class="fas fa-undo"></i> ${forProvider ? "The client was refunded" : `Your ${amt} was refunded`}.</div>`;
+  return "";
+}
+
+function shPayModal() {
+  let m = document.getElementById("sh-pay-modal");
+  if (m) return m;
+  m = document.createElement("div");
+  m.id = "sh-pay-modal"; m.className = "modal";
+  m.innerHTML = `<div class="modal-content" style="max-width:440px"><div class="modal-header"><h3 class="modal-title"><i class="fas fa-shield-alt" style="color:#2e7d32;margin-right:8px"></i>Pay into ServiceHub escrow</h3>
+    <button class="modal-close" onclick="document.getElementById('sh-pay-modal').classList.remove('active')" aria-label="Close">&times;</button></div>
+    <div class="modal-body" id="sh-pay-body"></div></div>`;
+  document.body.appendChild(m);
+  return m;
+}
+let shPayPoll = null;
+function shPayEscrow(jobId) {
+  const job = shMyJobs.find((j) => j.id === jobId);
+  if (!job) return;
+  const m = shPayModal(), body = document.getElementById("sh-pay-body");
+  const phone = (typeof currentUser !== "undefined" && currentUser && currentUser.phone) || "";
+  body.innerHTML = `
+    <div class="sh-qd-row"><span>Job</span><b>${shEsc(job.title)}</b></div>
+    <div class="sh-qd-row"><span>Provider</span><span>${shEsc(job.assignedProviderName || "")}</span></div>
+    <div class="sh-qd-row"><span>Amount</span><b style="color:var(--primary);font-size:1.15rem">${shKES(job.acceptedAmount)}</b></div>
+    <p style="font-size:.86rem;color:var(--dark-gray);margin:12px 0"><i class="fas fa-lock" style="color:#2e7d32"></i> ServiceHub holds this money safely. The provider is paid only after you confirm the job is done. If something goes wrong, you can ask for a refund.</p>
+    <label class="form-label" for="sh-pay-phone">M-Pesa number to pay from</label>
+    <input id="sh-pay-phone" class="form-control" type="tel" inputmode="tel" placeholder="0712 345 678" value="${shEsc(phone)}" style="margin-bottom:12px">
+    <div id="sh-pay-status" style="font-size:.9rem;margin-bottom:10px"></div>
+    <button class="sh-btn ok" id="sh-pay-go" style="width:100%;justify-content:center" onclick="shPayNow('${job.id}')"><i class="fas fa-mobile-alt"></i> Pay ${shKES(job.acceptedAmount)} with M-Pesa</button>`;
+  m.classList.add("active");
+}
+async function shPayNow(jobId) {
+  const btn = document.getElementById("sh-pay-go"), st = document.getElementById("sh-pay-status");
+  const phone = document.getElementById("sh-pay-phone").value.trim();
+  if (!phone) { st.innerHTML = `<span style="color:#c62828">Enter your M-Pesa number.</span>`; return; }
+  btn.disabled = true;
+  st.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Sending the payment request to your phone...`;
+  const d = await shApi(`/payments/escrow/${jobId}/pay`, { method: "POST", body: JSON.stringify({ phone }) }).catch(() => ({ success: false }));
+  if (!d.success) { btn.disabled = false; st.innerHTML = `<span style="color:#c62828">${shEsc(d.message || "Could not start the payment")}</span>`; return; }
+  st.innerHTML = `<i class="fas fa-mobile-alt"></i> <b>Check your phone</b> and enter your M-Pesa PIN. Waiting for M-Pesa...`;
+  clearInterval(shPayPoll);
+  const started = Date.now();
+  shPayPoll = setInterval(async () => {
+    const r = await shApi(`/payments/escrow/${jobId}`).catch(() => null);
+    const ps = r && r.payment && r.payment.status;
+    if (ps === "held" || ps === "releasing" || ps === "paid-out") {
+      clearInterval(shPayPoll);
+      st.innerHTML = `<span style="color:#2e7d32"><i class="fas fa-check-circle"></i> Payment received. The money is held safely and the provider can start.</span>`;
+      showNotification("Payment received. The job has started.", "success");
+      setTimeout(() => { document.getElementById("sh-pay-modal").classList.remove("active"); loadMyJobs({ quiet: true }); }, 1800);
+    } else if (ps === "failed") {
+      clearInterval(shPayPoll); btn.disabled = false;
+      st.innerHTML = `<span style="color:#c62828">${shEsc((r.payment && r.payment.resultDesc) || "The payment was not completed.")} You can try again.</span>`;
+    } else if (Date.now() - started > 150000) {
+      clearInterval(shPayPoll); btn.disabled = false;
+      st.innerHTML = `<span style="color:#b45309">We haven't heard from M-Pesa yet. If you paid, it will show here shortly. Otherwise, try again.</span>`;
+      loadMyJobs({ quiet: true });
+    }
+  }, 4000);
+}
+async function shChooseAnother(jobId) {
+  if (!confirm("Choose another provider? This job will open for quotes again and this provider will be told.")) return;
+  const d = await shApi(`/jobs/${jobId}/choose-another`, { method: "PUT" }).catch(() => ({ success: false }));
+  showNotification(d.success ? d.message : d.message || "Could not reopen the job", d.success ? "info" : "error");
+  loadMyJobs({ quiet: true });
+}
+async function shRequestRefund(jobId) {
+  const reason = prompt("What went wrong? ServiceHub will review your request. The money stays held until then.");
+  if (reason === null) return;
+  if (!reason.trim()) { showNotification("Please tell us what went wrong.", "warning"); return; }
+  const d = await shApi(`/jobs/${jobId}/request-refund`, { method: "POST", body: JSON.stringify({ reason }) }).catch(() => ({ success: false }));
+  showNotification(d.success ? d.message : d.message || "Could not send the request", d.success ? "success" : "error");
+  loadMyJobs({ quiet: true });
+}
 
 let shMyJobs = [];
 let shJobsTab = "active";
@@ -173,7 +266,7 @@ async function loadMyJobs(opts = {}) {
 const SH_JOB_VIEWS = {
   active: { label: "Active", test: (j) => j.status !== "completed" && j.status !== "cancelled", empty: "You have no active jobs. Post a job to start receiving quotes from service providers." },
   open: { label: "Open", test: (j) => j.status === "open", empty: "No open jobs. Jobs waiting for quotes appear here." },
-  progress: { label: "In progress", test: (j) => ["awaiting-provider", "in-progress", "pending-completion"].includes(j.status), empty: "No jobs in progress. When you accept a quote, the job shows here." },
+  progress: { label: "In progress", test: (j) => ["awaiting-provider", "awaiting-payment", "in-progress", "pending-completion"].includes(j.status), empty: "No jobs in progress. When you accept a quote, the job shows here." },
   completed: { label: "Completed", test: (j) => j.status === "completed", empty: "No completed jobs yet. Jobs you mark as completed appear here, visible only to you." },
   all: { label: "All", test: (j) => j.status !== "cancelled", empty: "You haven't posted any jobs yet." },
 };
@@ -201,13 +294,19 @@ function shJobCard(job) {
     if (job.status === "pending-completion") {
       acts.push(`<button class="sh-btn ok" onclick="confirmJobCompletion('${job.id}')"><i class="fas fa-check-double"></i> Confirm Completion</button>`);
       acts.push(`<button class="sh-btn danger" onclick="rejectJobCompletion('${job.id}')"><i class="fas fa-flag"></i> Dispute</button>`);
-    } else {
+    } else if (job.status === "awaiting-payment") {
+      if (job.paymentStatus !== "pending") acts.push(`<button class="sh-btn ok" onclick="shPayEscrow('${job.id}')"><i class="fas fa-mobile-alt"></i> Pay ${shKES(job.acceptedAmount)} with M-Pesa</button>`);
+      else acts.push(`<button class="sh-btn ok" onclick="shPayEscrow('${job.id}')"><i class="fas fa-sync"></i> Payment going through · check or retry</button>`);
+      acts.push(`<button class="sh-btn ghost" onclick="shChooseAnother('${job.id}')"><i class="fas fa-user-friends"></i> Choose another provider</button>`);
+    } else if (job.status !== "awaiting-provider" || !shPayCfg.escrow) {
       acts.push(`<button class="sh-btn ok" onclick="markJobCompleted('${job.id}')"><i class="fas fa-check"></i> Mark as Completed</button>`);
     }
+    if (job.paymentStatus === "held" && !job.refundRequested) acts.push(`<button class="sh-btn danger" onclick="shRequestRefund('${job.id}')"><i class="fas fa-undo"></i> Request refund</button>`);
     if ((job.photos || []).length < SH_MAX_PHOTOS) acts.push(`<label class="sh-btn ghost" style="cursor:pointer"><input type="file" accept="image/*" multiple hidden onchange="shAddJobPhotos('${job.id}', this)"><i class="fas fa-camera"></i> Add Photos</label>`);
     if (job.conversationId) acts.push(`<button class="sh-btn ghost" onclick="openJobChat('${job.conversationId}','${shArg(job.assignedProviderName || "Provider")}')"><i class="fas fa-comments"></i> Job Chat</button>`);
     acts.push(`<button class="sh-btn ghost" onclick="shPinJob('${job.id}')"><i class="fas fa-map-marker-alt" style="color:#e53935"></i> ${job.location ? "Location pinned · change" : "Pin location"}</button>`);
     if (job.status === "open") acts.push(`<button class="sh-btn danger" onclick="cancelJob('${job.id}')"><i class="fas fa-times"></i> Cancel Job</button>`);
+    if (job.status === "awaiting-provider" && shPayCfg.escrow) acts.push(`<button class="sh-btn ghost" onclick="shChooseAnother('${job.id}')"><i class="fas fa-user-friends"></i> Choose another provider</button>`);
   }
   return `<div class="sh-job" id="job-${job.id}">
     <div class="sh-job-top"><div>
@@ -217,7 +316,9 @@ function shJobCard(job) {
         <span><i class="far fa-calendar"></i> ${isDone ? "Completed " + shDate(job.completedAt) : "Posted " + shDate(job.createdAt)}</span></div>
     </div>${shChip(SH_STATUS, job.status)}</div>
     ${job.status === "awaiting-provider" ? `<div class="sh-assigned" style="background:#f3e5f5;color:#4a148c"><i class="fas fa-hourglass-half"></i> Offer sent to <b>${shEsc(job.assignedProviderName)}</b> for <b>${shKES(job.acceptedAmount)}</b>. Waiting for them to accept the job.</div>`
+      : job.status === "awaiting-payment" ? `<div class="sh-assigned" style="background:#fff7ed;color:#9a3412"><i class="fas fa-shield-alt"></i> <b>${shEsc(job.assignedProviderName)}</b> accepted the job for <b>${shKES(job.acceptedAmount)}</b>. Pay into ServiceHub escrow so the work can start. We hold the money and pay the provider only when you confirm the job is done.${job.paymentStatus === "failed" ? " <b>Your last payment didn't go through. Please try again.</b>" : ""}</div>`
       : (accepted || job.assignedProviderName) ? `<div class="sh-assigned"><i class="fas fa-user-check"></i> <b>${shEsc(job.assignedProviderName || accepted.providerName)}</b> is doing this job for <b>${shKES(job.acceptedAmount || (accepted && accepted.amount))}</b>${job.plannedStartDate ? ` · starts ${shDate(job.plannedStartDate)}` : ""}</div>` : ""}
+    ${shPayLine(job, false)}
     ${shPhotoStrip(job)}
     ${acts.length ? `<div class="sh-actions">${acts.join("")}</div>` : ""}
     ${isDone ? "" : `<div class="sh-quotes"><h4><i class="fas fa-file-invoice-dollar" style="color:var(--primary)"></i> Quotes received (${quotes.length})</h4>
@@ -242,7 +343,7 @@ function openQuote(jobId, quoteId) {
     <div class="sh-qd-row"><span>Submitted</span><span>${shDate(q.createdAt)}</span></div>
     <div class="sh-qd-row"><span>Status</span>${shChip(SH_QSTATUS, q.status)}</div>
     <div class="sh-qd-msg">${q.message ? shEsc(q.message) : "<i>No message included with this quote.</i>"}</div>
-    <p style="margin-top:12px;font-size:.82rem;color:var(--medium-gray)"><i class="fas fa-info-circle"></i> ServiceHub is free. You pay the provider directly for the work. We don't charge fees or handle payments.</p>`;
+    <p style="margin-top:12px;font-size:.82rem;color:var(--medium-gray)"><i class="fas fa-info-circle"></i> ${shPayCfg.escrow ? `After the provider accepts, you pay the agreed amount into ServiceHub escrow by M-Pesa. We hold it safely and pay the provider only when you confirm the job is done. Posting jobs and getting quotes is free for you.` : `Posting jobs and getting quotes is free.`}</p>`;
   const foot = [];
   foot.push(`<button class="sh-btn ghost" onclick="messageProvider('${q.providerId}','${job.id}')"><i class="fas fa-comments"></i> Message Provider</button>`);
   if (q.status === "pending" && job.status === "open") {
@@ -275,21 +376,23 @@ async function rejectQuote(quoteId, jobId) {
   loadMyJobs({ quiet: true });
 }
 async function markJobCompleted(jobId) {
-  if (!confirm("Mark this job as completed? It will move to your Completed jobs, visible only to you, and stop receiving quotes.")) return;
+  const mj = shMyJobs.find((j) => j.id === jobId);
+  if (!confirm(mj && mj.paymentStatus === "held" ? `Mark this job as completed? This releases the ${shKES(mj.acceptedAmount)} held in escrow to ${mj.assignedProviderName || "the provider"}. Only do this if the work is done.` : "Mark this job as completed? It will move to your Completed jobs, visible only to you, and stop receiving quotes.")) return;
   const data = await shApi(`/jobs/${jobId}/complete`, { method: "PUT" }).catch(() => ({ success: false }));
   showNotification(data.success ? "Job marked as completed." : data.message || "Could not mark the job as completed", data.success ? "success" : "error");
   if (data.success) { shJobsTab = "completed"; loadDashboardStats(); }
   loadMyJobs({ quiet: true });
 }
 async function confirmJobCompletion(jobId) {
-  if (!confirm("Confirm this job was completed to your satisfaction?")) return;
+  const cj = shMyJobs.find((j) => j.id === jobId);
+  if (!confirm(cj && cj.paymentStatus === "held" ? `Confirm the job is done to your satisfaction? The ${shKES(cj.acceptedAmount)} held in escrow will be released to ${cj.assignedProviderName || "the provider"}.` : "Confirm this job was completed to your satisfaction?")) return;
   const data = await shApi(`/jobs/${jobId}/confirm-completion`, { method: "PUT" }).catch(() => ({ success: false }));
-  showNotification(data.success ? "Job confirmed as completed." : data.message || "Could not confirm completion", data.success ? "success" : "error");
+  showNotification(data.success ? data.message || "Job confirmed as completed." : data.message || "Could not confirm completion", data.success ? "success" : "error");
   if (data.success) { shJobsTab = "completed"; loadDashboardStats(); }
   loadMyJobs({ quiet: true });
 }
 async function rejectJobCompletion(jobId) {
-  if (!confirm("Dispute this completion? The job will go back to in progress.")) return;
+  if (!confirm("Dispute this completion? The job will go back to in progress" + (shPayCfg.escrow ? " and your payment stays held in escrow." : "."))) return;
   const data = await shApi(`/jobs/${jobId}/reject-completion`, { method: "PUT" }).catch(() => ({ success: false }));
   showNotification(data.success ? "Completion disputed. The job is back in progress." : data.message || "Could not dispute completion", data.success ? "info" : "error");
   loadMyJobs({ quiet: true });
@@ -326,7 +429,7 @@ async function loadMyAssignedJobs(opts = {}) {
     panel.innerHTML = `<div class="sh-panel-head"><h2><i class="fas fa-check-circle" style="color:#2e7d32"></i> Jobs Completed</h2>
         <button class="sh-btn pri" onclick="showSection('find-services')"><i class="fas fa-search"></i> Find Jobs</button></div>${tabs}
       ${completedJobs.map((job) => `<div class="sh-job"><div class="sh-job-top"><div><h3>${shEsc(job.title)}</h3><div class="sh-meta"><span><i class="fas fa-map-marker-alt"></i> ${shEsc(job.county)}${job.subcounty ? ", " + shEsc(job.subcounty) : ""}</span>
-        <span><i class="fas fa-money-bill-wave"></i> ${shKES(job.acceptedAmount || job.budgetMin)}</span><span><i class="fas fa-user"></i> ${shEsc(job.clientName || "Client")}</span>${job.completedAt ? `<span><i class="far fa-calendar-check"></i> ${shDate(job.completedAt)}</span>` : ""}</div></div>${shChip(SH_STATUS, job.status)}</div>
+        <span><i class="fas fa-money-bill-wave"></i> ${shKES(job.acceptedAmount || job.budgetMin)}</span><span><i class="fas fa-user"></i> ${shEsc(job.clientName || "Client")}</span>${job.completedAt ? `<span><i class="far fa-calendar-check"></i> ${shDate(job.completedAt)}</span>` : ""}</div></div>${shChip(SH_STATUS, job.status)}</div>${shPayLine(job, true)}
         <div class="sh-actions"><button class="sh-btn ghost" onclick="openTrack('${job.id}')"><i class="fas fa-route"></i> Job history</button>
         ${job.conversationId ? `<button class="sh-btn ghost" onclick="openJobChat('${job.conversationId}','${shArg(job.clientName || "Client")}')"><i class="fas fa-comments"></i> Chat</button>` : ""}</div></div>`).join("") || `<div class="sh-job"><div class="sh-loading">No completed jobs yet. Jobs you finish appear here.</div></div>`}`;
     return;
@@ -345,13 +448,15 @@ async function loadMyAssignedJobs(opts = {}) {
     ${offers.length ? `<div class="sh-assigned" style="margin:0 0 14px;background:#f3e5f5;color:#4a148c;font-weight:600"><i class="fas fa-bell"></i> You have ${offers.length} new job offer${offers.length > 1 ? "s" : ""}. Accept to start the job.</div>` : ""}
     ${offers.map((job) => `<div class="sh-job" style="border:2px solid #8e24aa"><div class="sh-job-top"><div><h3>${shEsc(job.title)}</h3>${meta(job)}</div>${shChip({ "awaiting-provider": ["New job offer", "#6a1b9a", "#f3e5f5"] }, "awaiting-provider")}</div>
         ${job.description ? `<div class="sh-empty" style="padding:0 20px 10px">${shEsc(job.description).slice(0, 220)}</div>` : ""}
+        ${shPayCfg.escrow && job.acceptedAmount ? `<div class="sh-assigned" style="background:#e8f5e9;color:#1b5e20"><i class="fas fa-shield-alt"></i> Agreed price <b>${shKES(job.acceptedAmount)}</b>. After you accept, the client pays into ServiceHub escrow. When they confirm the job is done, you receive <b>${shKES(shNet(job.acceptedAmount))}</b> on M-Pesa (after the ${shPayCfg.commissionPercent}% ServiceHub fee).</div>` : ""}
         ${shPhotoStrip(job)}
         <div class="sh-actions" style="align-items:center"><label style="font-size:.85rem;color:var(--dark-gray)">Start date <input type="date" id="start-${job.id}" value="${today}" min="${today}" style="margin-left:6px;padding:7px;border:1px solid var(--light-gray);border-radius:8px"></label>
           <button class="sh-btn ok" onclick="providerAcceptJob('${job.id}')"><i class="fas fa-handshake"></i> Accept Job</button>
           <button class="sh-btn danger" onclick="providerDeclineJob('${job.id}')"><i class="fas fa-times"></i> Decline</button>${mapBtn(job)}</div></div>`).join("")}
     ${working.map((job) => `<div class="sh-job"><div class="sh-job-top"><div><h3>${shEsc(job.title)}</h3>${meta(job)}
         ${job.plannedStartDate ? `<div class="sh-meta" style="margin-top:4px"><span><i class="far fa-calendar-check"></i> Start date ${shDate(job.plannedStartDate)}</span></div>` : ""}</div>${shChip(SH_STATUS, job.status)}</div>
-      <div class="sh-actions">${job.status === "in-progress" ? `<button class="sh-btn ok" onclick="requestJobCompletion('${job.id}')"><i class="fas fa-check"></i> Mark Complete</button>` : `<span class="sh-empty"><i class="fas fa-clock"></i> Waiting for the client to confirm completion</span>`}
+      ${job.status === "awaiting-payment" ? `<div class="sh-assigned" style="background:#fff7ed;color:#9a3412"><i class="fas fa-hourglass-half"></i> Waiting for the client to pay <b>${shKES(job.acceptedAmount)}</b> into ServiceHub escrow. Don't start the work until we tell you the payment is secured.</div>` : shPayLine(job, true)}
+      <div class="sh-actions">${job.status === "in-progress" ? `<button class="sh-btn ok" onclick="requestJobCompletion('${job.id}')"><i class="fas fa-check"></i> Mark Complete</button>` : job.status === "awaiting-payment" ? "" : `<span class="sh-empty"><i class="fas fa-clock"></i> Waiting for the client to confirm completion</span>`}
         <button class="sh-btn ghost" onclick="openTrack('${job.id}')"><i class="fas fa-route"></i> Track &amp; Update</button>${mapBtn(job)}
         ${job.conversationId ? `<button class="sh-btn ghost" onclick="openJobChat('${job.conversationId}','${shArg(job.clientName || "Client")}')"><i class="fas fa-comments"></i> Job Chat</button>` : ""}</div>${shPhotoStrip(job)}</div>`).join("")}
     ${!jobs.length ? `<div class="sh-job"><div class="sh-loading">No jobs yet. Send quotes on open jobs. When a client accepts your quote, the offer appears here for you to accept.</div></div>` : ""}`;
@@ -359,9 +464,10 @@ async function loadMyAssignedJobs(opts = {}) {
 async function providerAcceptJob(jobId) {
   const d = document.getElementById("start-" + jobId);
   const startDate = d && d.value ? d.value : undefined;
-  if (!confirm(`Accept this job${startDate ? " and start on " + startDate : ""}? The client will be notified and a job chat will open. Agree on payment directly with the client; ServiceHub charges nothing.`)) return;
+  const oj = (window.shAssignedJobs || []).find((j) => j.id === jobId);
+  if (!confirm(`Accept this job${startDate ? " and start on " + startDate : ""}? The client will be notified and a job chat will open.` + (shPayCfg.escrow ? ` The client then pays into ServiceHub escrow; start the work once the payment is secured. You'll receive ${oj ? shKES(shNet(oj.acceptedAmount)) : "the agreed amount"} after the ${shPayCfg.commissionPercent}% ServiceHub fee when the job is done.` : ""))) return;
   const data = await shApi(`/jobs/${jobId}/provider-accept`, { method: "PUT", body: JSON.stringify({ startDate }) }).catch(() => ({ success: false }));
-  showNotification(data.success ? "Job accepted! The client has been notified. Agree on the details in the job chat." : data.message || "Could not accept the job", data.success ? "success" : "error");
+  showNotification(data.success ? (data.awaitingPayment ? "Job accepted! The client has been asked to pay into escrow. We'll tell you when the money is secured." : "Job accepted! The client has been notified. Agree on the details in the job chat.") : data.message || "Could not accept the job", data.success ? "success" : "error");
   loadMyAssignedJobs({ quiet: true }); loadDashboardStats();
 }
 async function providerDeclineJob(jobId) {
@@ -375,7 +481,7 @@ function openJobChat(convId, otherName) {
   if (typeof openConversation === "function") setTimeout(() => openConversation(convId, otherName), 400);
 }
 async function requestJobCompletion(jobId) {
-  if (!confirm("Mark this job as complete? The client will be asked to confirm.")) return;
+  if (!confirm("Mark this job as complete? The client will be asked to confirm" + (shPayCfg.escrow ? ", and your payment is released when they do." : "."))) return;
   const data = await shApi(`/jobs/${jobId}/request-completion`, { method: "PUT" }).catch(() => ({ success: false }));
   showNotification(data.success ? "Marked as complete. Waiting for client confirmation." : data.message || "Could not mark complete", data.success ? "success" : "error");
   loadMyAssignedJobs({ quiet: true });
@@ -387,7 +493,7 @@ async function requestJobCompletion(jobId) {
     if (typeof socket !== "undefined" && socket && !socket.__shHooked) {
       socket.__shHooked = true;
       socket.on("notification", (n) => {
-        if (n && n.message) showNotification(n.message, n.type === "offer_declined" ? "warning" : "success");
+        if (n && n.message) showNotification(n.message, ["offer_declined", "payment_failed", "refund_requested", "offer_withdrawn"].includes(n.type) ? "warning" : "success");
         else if (n && n.type === "new_quote") showNotification("New quote received on one of your jobs.", "success");
         const d = document.getElementById("dashboard"); if (d && d.classList.contains("active")) loadDashboardPanel();
       });
@@ -832,8 +938,8 @@ async function handleViewJob(jobId) {
 
 let shTrackJobId = null;
 const SHT_STAGES = [["fa-clipboard-list", "Posted"], ["fa-user-check", "Provider chosen"], ["fa-handshake", "Accepted"], ["fa-tools", "Work done"], ["fa-flag-checkered", "Completed"]];
-const SHT_STAGE_OF = { open: 0, "awaiting-provider": 1, "in-progress": 2, "pending-completion": 3, completed: 4, cancelled: 0 };
-const SHT_ICON = { posted: "fa-clipboard-list", quote: "fa-file-invoice-dollar", offered: "fa-user-check", provider_accepted: "fa-handshake", provider_declined: "fa-times-circle", on_the_way: "fa-motorcycle", arrived: "fa-map-marker-alt", started: "fa-tools", materials: "fa-shopping-cart", paused: "fa-pause-circle", resumed: "fa-play-circle", note: "fa-comment", completion_requested: "fa-clipboard-check", disputed: "fa-flag", completed: "fa-flag-checkered", cancelled: "fa-ban", photos: "fa-camera" };
+const SHT_STAGE_OF = { open: 0, "awaiting-provider": 1, "awaiting-payment": 2, "in-progress": 2, "pending-completion": 3, completed: 4, cancelled: 0 };
+const SHT_ICON = { posted: "fa-clipboard-list", quote: "fa-file-invoice-dollar", offered: "fa-user-check", provider_accepted: "fa-handshake", provider_declined: "fa-times-circle", on_the_way: "fa-motorcycle", arrived: "fa-map-marker-alt", started: "fa-tools", materials: "fa-shopping-cart", paused: "fa-pause-circle", resumed: "fa-play-circle", note: "fa-comment", completion_requested: "fa-clipboard-check", disputed: "fa-flag", completed: "fa-flag-checkered", cancelled: "fa-ban", photos: "fa-camera", payment_held: "fa-shield-alt", payment_released: "fa-money-check-alt", refund_requested: "fa-undo", refunded: "fa-undo", reopened: "fa-redo" };
 
 function closeTrack() { shTrackJobId = null; document.getElementById("track-modal").classList.remove("active"); }
 
@@ -1063,3 +1169,11 @@ async function loadMyQuotes(view) {
   new MutationObserver(wire).observe(document.getElementById("user-stats") || document.body, { childList: true });
   wire();
 })();
+
+/* Providers see what they'll actually receive while typing a quote */
+document.addEventListener("input", (e) => {
+  if (!e.target || e.target.id !== "quote-amount") return;
+  const out = document.getElementById("quote-net"); if (!out) return;
+  const v = Number(e.target.value);
+  out.textContent = shPayCfg.escrow && v > 0 ? `You'll receive ${shKES(shNet(v))} on M-Pesa after the ${shPayCfg.commissionPercent}% ServiceHub fee, paid when the client confirms the job is done.` : "";
+});

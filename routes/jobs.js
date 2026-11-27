@@ -6,6 +6,7 @@ const firebase = require("../config/firebase");
 const { verifyJWT, optionalAuth } = require("../middleware/auth");
 const { sendJobAlertEmail } = require("../services/email");
 const admin = require("firebase-admin");
+const escrow = require("../services/escrow");
 
 // ── Job tracking: every important step is added to the job's timeline ─────
 function ev(type, label, user, note) {
@@ -119,10 +120,10 @@ router.put("/:id/request-completion", verifyJWT, async (req, res) => {
   }
 });
 
-async function completeJob(doc, job, user) {
+async function completeJob(doc, job, user, reason) {
     const now = new Date().toISOString();
     const batch = firebase.db.batch();
-    batch.update(doc.ref, { status: "completed", completedAt: now, updatedAt: now, timeline: addEv(ev("completed", "Job completed", user)) });
+    batch.update(doc.ref, { status: "completed", completedAt: now, updatedAt: now, timeline: addEv(ev("completed", reason ? "Job completed automatically" : "Job completed", user, reason || null)) });
     if (job.assignedProviderId) {
       batch.update(firebase.db.collection(firebase.COLLECTIONS.USERS).doc(job.assignedProviderId), { jobsCompleted: admin.firestore.FieldValue.increment(1) });
     }
@@ -131,6 +132,8 @@ async function completeJob(doc, job, user) {
     pend.docs.forEach((q) => { if (q.data().status === "pending") batch.update(q.ref, { status: "closed", updatedAt: now }); });
     await batch.commit();
     notify(job.assignedProviderId, "completion_confirmed", { jobId: doc.id, title: job.title });
+    // Money held in escrow goes to the provider now (minus the ServiceHub fee)
+    if (job.paymentStatus === "held") await escrow.release(doc.id, user, reason || "Client confirmed the job is done");
 }
 
 // ── Provider: accept the job offer → job commences ────────────────────────
@@ -143,7 +146,10 @@ router.put("/:id/provider-accept", verifyJWT, async (req, res) => {
     const now = new Date().toISOString();
     const startDate = (req.body && req.body.startDate) || now.slice(0, 10);
     const batch = firebase.db.batch();
-    batch.update(doc.ref, { status: "in-progress", providerAcceptedAt: now, startedAt: now, plannedStartDate: startDate, updatedAt: now, timeline: addEv(ev("provider_accepted", "Provider accepted the job", req.user, `Planned start: ${startDate}`)) });
+    const payFirst = escrow.enabled() && Number(job.acceptedAmount) > 0;
+    batch.update(doc.ref, payFirst
+      ? { status: "awaiting-payment", paymentStatus: "unpaid", providerAcceptedAt: now, plannedStartDate: startDate, updatedAt: now, timeline: addEv(ev("provider_accepted", "Provider accepted the job · waiting for the client to pay into escrow", req.user, `Planned start: ${startDate}`)) }
+      : { status: "in-progress", providerAcceptedAt: now, startedAt: now, plannedStartDate: startDate, updatedAt: now, timeline: addEv(ev("provider_accepted", "Provider accepted the job", req.user, `Planned start: ${startDate}`)) });
     const qs = await firebase.db.collection(firebase.COLLECTIONS.QUOTES).where("jobId", "==", doc.id).get();
     qs.docs.forEach((q) => {
       if (q.id === job.acceptedQuoteId) batch.update(q.ref, { status: "accepted", updatedAt: now });
@@ -154,7 +160,9 @@ router.put("/:id/provider-accept", verifyJWT, async (req, res) => {
     const convs = await firebase.db.collection(firebase.COLLECTIONS.CONVERSATIONS).where("participants", "array-contains", req.user.uid).get();
     let conv = convs.docs.find((d) => d.data().participants.includes(job.clientId));
     let convId = conv ? conv.id : uuidv4();
-    const kickoff = `Job started: "${job.title}". ${req.user.name} accepted the job for KES ${Number(job.acceptedAmount || 0).toLocaleString()} and plans to start on ${startDate}. Use this chat to agree on access, materials and timing.`;
+    const kickoff = payFirst
+      ? `Job accepted: "${job.title}". ${req.user.name} accepted the job for KES ${Number(job.acceptedAmount || 0).toLocaleString()} and plans to start on ${startDate}. Next step: the client pays into ServiceHub escrow. The money is held safely and released to the provider only when the client confirms the job is done. Use this chat to agree on access, materials and timing.`
+      : `Job started: "${job.title}". ${req.user.name} accepted the job for KES ${Number(job.acceptedAmount || 0).toLocaleString()} and plans to start on ${startDate}. Use this chat to agree on access, materials and timing.`;
     if (!conv) {
       batch.set(firebase.db.collection(firebase.COLLECTIONS.CONVERSATIONS).doc(convId), {
         id: convId, participants: [job.clientId, req.user.uid], participantNames: { [job.clientId]: job.clientName || "Client", [req.user.uid]: req.user.name },
@@ -168,8 +176,10 @@ router.put("/:id/provider-accept", verifyJWT, async (req, res) => {
     batch.update(doc.ref, { conversationId: convId });
     await batch.commit();
 
-    notify(job.clientId, "job_started", { jobId: doc.id, title: job.title, message: `${req.user.name} accepted your job "${job.title}" and will start on ${startDate}.` });
-    return res.json({ success: true, message: "Job accepted. The client has been notified and a job chat has been opened.", conversationId: convId });
+    notify(job.clientId, payFirst ? "payment_needed" : "job_started", { jobId: doc.id, title: job.title, message: payFirst
+      ? `${req.user.name} accepted your job "${job.title}". Pay KES ${Number(job.acceptedAmount).toLocaleString()} into ServiceHub escrow so the work can start. The provider is paid only when you confirm the job is done.`
+      : `${req.user.name} accepted your job "${job.title}" and will start on ${startDate}.` });
+    return res.json({ success: true, awaitingPayment: payFirst, message: payFirst ? "Job accepted. The client has been asked to pay into ServiceHub escrow. You'll be notified when the money is secured, then you can start." : "Job accepted. The client has been notified and a job chat has been opened.", conversationId: convId });
   } catch (error) {
     console.error("Provider accept error:", error);
     return res.status(500).json({ success: false, message: "Could not accept the job" });
@@ -204,7 +214,7 @@ router.put("/:id/confirm-completion", verifyJWT, async (req, res) => {
     if (job.clientId !== req.user.uid) return res.status(403).json({ success: false, message: "Only the client can confirm completion" });
     if (job.status !== "pending-completion") return res.status(400).json({ success: false, message: "The provider has not marked this job complete yet" });
     await completeJob(doc, job, req.user);
-    return res.json({ success: true, message: "Job confirmed as completed. Payment released." });
+    return res.json({ success: true, message: job.paymentStatus === "held" ? "Job confirmed as completed. The payment has been released to the provider." : "Job confirmed as completed." });
   } catch (error) {
     console.error("Confirm completion error:", error);
     return res.status(500).json({ success: false, message: "Could not confirm completion" });
@@ -219,6 +229,7 @@ router.put("/:id/complete", verifyJWT, async (req, res) => {
     if (job.clientId !== req.user.uid) return res.status(403).json({ success: false, message: "Only the client who posted this job can mark it completed" });
     if (job.status === "completed") return res.status(400).json({ success: false, message: "This job is already completed" });
     if (job.status === "cancelled") return res.status(400).json({ success: false, message: "This job was cancelled" });
+    if (job.paymentStatus === "pending") return res.status(409).json({ success: false, message: "A payment for this job is still going through. Try again in a minute." });
     await completeJob(doc, job, req.user);
     return res.json({ success: true, message: "Job marked as completed." });
   } catch (error) {
@@ -241,6 +252,40 @@ router.put("/:id/reject-completion", verifyJWT, async (req, res) => {
   } catch (error) {
     console.error("Reject completion error:", error);
     return res.status(500).json({ success: false, message: "Could not dispute completion" });
+  }
+});
+
+// ── Client: before paying, choose another provider → job reopens for quotes ─
+router.put("/:id/choose-another", verifyJWT, async (req, res) => {
+  try {
+    const doc = await loadJob(req, res); if (!doc) return;
+    const job = doc.data();
+    if (job.clientId !== req.user.uid) return res.status(403).json({ success: false, message: "Only the client can do this" });
+    if (!["awaiting-provider", "awaiting-payment"].includes(job.status)) return res.status(400).json({ success: false, message: `This job is ${job.status}` });
+    if (["held", "pending"].includes(job.paymentStatus)) return res.status(409).json({ success: false, message: "A payment for this job is held or going through" });
+    const now = new Date().toISOString();
+    const batch = firebase.db.batch();
+    batch.update(doc.ref, { status: "open", assignedProviderId: null, assignedProviderName: null, acceptedQuoteId: null, acceptedAmount: null, offeredAt: null, providerAcceptedAt: null, paymentStatus: null, escrowPaymentId: null, updatedAt: now, timeline: addEv(ev("reopened", "Client chose to pick another provider · open for quotes again", req.user)) });
+    if (job.acceptedQuoteId) batch.update(firebase.db.collection(firebase.COLLECTIONS.QUOTES).doc(job.acceptedQuoteId), { status: "rejected", updatedAt: now });
+    await batch.commit();
+    notify(job.assignedProviderId, "offer_withdrawn", { jobId: doc.id, title: job.title, message: `The client chose another provider for "${job.title}".` });
+    return res.json({ success: true, message: "The job is open again. You can accept another quote." });
+  } catch (error) {
+    console.error("Choose another error:", error);
+    return res.status(500).json({ success: false, message: "Could not reopen the job" });
+  }
+});
+
+// ── Client: something went wrong → ask ServiceHub for a refund (money stays held) ─
+router.post("/:id/request-refund", verifyJWT, async (req, res) => {
+  try {
+    const doc = await loadJob(req, res); if (!doc) return;
+    const r = await escrow.requestRefund(doc, req.user, req.body && req.body.reason);
+    if (!r.ok) return res.status(r.code || 400).json({ success: false, message: r.message });
+    return res.json({ success: true, message: r.message });
+  } catch (error) {
+    console.error("Request refund error:", error);
+    return res.status(500).json({ success: false, message: "Could not send the refund request" });
   }
 });
 
@@ -454,6 +499,7 @@ router.delete("/:id", verifyJWT, async (req, res) => {
     const doc = await firebase.db.collection(firebase.COLLECTIONS.JOBS).doc(req.params.id).get();
     if (!doc.exists) return res.status(404).json({ success: false, message: "Job not found" });
     if (doc.data().clientId !== req.user.uid) return res.status(403).json({ success: false, message: "Not authorised" });
+    if (["held", "pending"].includes(doc.data().paymentStatus)) return res.status(409).json({ success: false, message: "Your payment for this job is held in escrow. Use Request refund instead, and ServiceHub will review it." });
     await doc.ref.update({ status: "cancelled", updatedAt: new Date().toISOString(), timeline: addEv(ev("cancelled", "Job cancelled", req.user)) });
     return res.json({ success: true, message: "Job cancelled successfully" });
   } catch (error) {
@@ -462,3 +508,4 @@ router.delete("/:id", verifyJWT, async (req, res) => {
 });
 
 module.exports = router;
+module.exports.completeJob = completeJob;

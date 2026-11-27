@@ -107,11 +107,11 @@ router.get("/services/:slug", async (req, res) => {
   const prices = list.map((l) => l.priceFrom).filter((p) => p != null && p > 0).sort((a, b) => a - b);
   const priceAnswer = prices.length >= 2
     ? `On ServiceHub, providers list ${lower} from ${kes(prices[0])} to ${kes(prices[prices.length - 1])} as a starting price. The final price depends on the job, so agree on it with the provider before work starts.`
-    : `Each provider on ServiceHub shows their own starting price for ${lower}. The final price depends on the job, so agree on it with the provider before work starts. You pay the provider directly; ServiceHub charges no commission.`;
+    : `Each provider on ServiceHub shows their own starting price for ${lower}. The final price depends on the job, so agree on it with the provider before work starts. For jobs agreed on ServiceHub, you pay into ServiceHub escrow and the provider is paid when you confirm the work is done.`;
   const qa = [
     [`How do I find ${lower} near me?`, `Open ServiceHub, go to Find Services and tap Services near me. It uses your location to show ${lower} providers closest to you first, with how far away each one is. You can then call, WhatsApp or message them.`],
     [`How much does ${lower} cost in Kenya?`, priceAnswer],
-    [`Is it free to hire or offer ${lower} on ServiceHub?`, `Yes. ServiceHub Kenya is free for clients and service providers. There are no fees or commissions, and you pay the provider directly by cash, M-Pesa or bank.`],
+    [`Is it free to hire or offer ${lower} on ServiceHub?`, `Joining, posting jobs, sending quotes and listing services are free. For jobs paid through ServiceHub, the client pays the agreed price into escrow and the provider is paid when the job is done, less a 5% ServiceHub service fee.`],
     [`How do I list my ${lower} business on ServiceHub?`, `Create a free account, then choose List your service. Add what you offer, your price, phone number and a pin of where you work, so clients near you can find and contact you.`],
   ];
   const body = `<nav class="bc"><a href="/">Home</a> › <a href="/services">Services</a> › ${esc(name)}</nav>

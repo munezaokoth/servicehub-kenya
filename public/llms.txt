@@ -1,6 +1,6 @@
 # ServiceHub Kenya
 
-> ServiceHub Kenya (https://servicehub.co.ke) is a free online marketplace that connects people who need a service with service providers near them, across all 47 counties of Kenya. It covers formal and informal (jua kali) work: plumbers, electricians, mechanics, boda boda riders, barbers and salons, mama mbogas, food kiosks, caterers, cleaners, tutors, movers, photographers and many more. It is free for clients and providers, with no fees or commissions.
+> ServiceHub Kenya (https://servicehub.co.ke) is a free online marketplace that connects people who need a service with service providers near them, across all 47 counties of Kenya. It covers formal and informal (jua kali) work: plumbers, electricians, mechanics, boda boda riders, barbers and salons, mama mbogas, food kiosks, caterers, cleaners, tutors, movers, photographers and many more. It is free to join, post jobs, send quotes and list services. Jobs are paid through ServiceHub escrow, with a 5% service fee taken from the provider's payment.
 
 ServiceHub Kenya is run by ServiceHub Kenya Limited, a product of Jatelo Technologies, based in Kisumu, Kenya.
 
@@ -10,7 +10,7 @@ ServiceHub Kenya is run by ServiceHub Kenya Limited, a product of Jatelo Technol
 - **Browse all services:** Find Services → All services, filtered by service type and county. The service filter understands everyday words such as "kinyozi" (barber), "fundi wa simu" (phone repair) and "mjengo" (construction work).
 - **Post a job and get quotes:** describe the job, location and budget; providers near you send quotes; you compare, accept one, and track the job to completion.
 - **Contact:** in-app chat, in-app voice and video calls, WhatsApp, Relay (Jatelo's own messaging app) or a normal phone call. Phone numbers are shown only to signed-in users.
-- **Payment:** clients pay the provider directly (cash, M-Pesa or bank). ServiceHub does not handle money and takes no commission.
+- **Payment (escrow):** after the provider accepts a job, the client pays the agreed amount by M-Pesa into ServiceHub escrow. ServiceHub holds it and pays the provider on M-Pesa, less a 5% service fee, when the client confirms the job is done. Clients can dispute or request a refund while the money is held. Providers found through listings can also be contacted directly.
 - **Offer a service:** anyone can list a service free: what they do, price, phone number and a map pin of where they work. A provider working from home can show only the approximate area (about 1 km).
 - **One account, two roles:** the same account can hire (client) and work (service provider).
 
@@ -25,7 +25,7 @@ ServiceHub Kenya is run by ServiceHub Kenya Limited, a product of Jatelo Technol
 ## Facts
 
 - Coverage: all 47 counties of Kenya
-- Price to use: free for clients and providers; no commission
+- Price to use: free to join, post jobs, quote and list services; 5% service fee on the provider's payment for jobs paid through ServiceHub escrow
 - Platforms: website (servicehub.co.ke) and Android app
 - Languages: English; common Swahili and Sheng service words are understood in search
 - Company: ServiceHub Kenya Limited, a product of Jatelo Technologies, Tom Mboya, Kisumu, Kenya

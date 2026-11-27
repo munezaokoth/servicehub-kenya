@@ -100,6 +100,7 @@ h2{font-size:1.1rem;margin:22px 0 10px}
     <button data-tab="overview" class="on"><i class="fas fa-chart-pie"></i> Overview</button>
     <button data-tab="users"><i class="fas fa-users"></i> Users</button>
     <button data-tab="jobs"><i class="fas fa-briefcase"></i> Jobs</button>
+    <button data-tab="payments"><i class="fas fa-shield-alt"></i> Payments<span class="badge hidden" id="pay-badge"></span></button>
     <button data-tab="messages"><i class="fas fa-envelope"></i> Messages<span class="badge hidden" id="msg-badge"></span></button>
   </nav>
   </div>
@@ -114,7 +115,7 @@ h2{font-size:1.1rem;margin:22px 0 10px}
   const kes = (n) => n == null ? "—" : "KES " + Number(n).toLocaleString("en-KE");
   const when = (d) => { if (!d) return "—"; const t = new Date(d); return isNaN(t) ? "—" : t.toLocaleString("en-KE", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }); };
   const ini = (n) => String(n || "?").split(" ").filter(Boolean).map((x) => x[0]).join("").toUpperCase().slice(0, 2) || "?";
-  const STATUS = { open: ["Open", "b"], "awaiting-provider": ["Awaiting provider", "p"], "in-progress": ["In progress", "a"], "pending-completion": ["Awaiting confirmation", "a"], completed: ["Completed", "g"], cancelled: ["Cancelled", "r"], disputed: ["Disputed", "r"], closed: ["Closed", ""] };
+  const STATUS = { open: ["Open", "b"], "awaiting-provider": ["Awaiting provider", "p"], "awaiting-payment": ["Awaiting payment", "a"], "in-progress": ["In progress", "a"], "pending-completion": ["Awaiting confirmation", "a"], completed: ["Completed", "g"], cancelled: ["Cancelled", "r"], disputed: ["Disputed", "r"], closed: ["Closed", ""] };
   const chipStatus = (s) => { const v = STATUS[s] || [s || "—", ""]; return `<span class="chip ${v[1]}">${esc(v[0])}</span>`; };
 
   let token = null; try { token = localStorage.getItem("sh_token"); } catch (e) {}
@@ -158,7 +159,7 @@ h2{font-size:1.1rem;margin:22px 0 10px}
   function go(t) {
     tab = t;
     document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === t));
-    ({ overview, users, jobs, messages })[t]();
+    ({ overview, users, jobs, payments, messages })[t]();
     window.scrollTo(0, 0);
   }
   const main = () => $("#main");
@@ -302,6 +303,66 @@ h2{font-size:1.1rem;margin:22px 0 10px}
       const r = await api(`/admin/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => null);
       if (r && r.success) { toast("Job deleted"); dr.close(); if (tab === "jobs") loadJobs(); } else toast((r && r.message) || "Could not delete");
     };
+  }
+
+  /* ── Escrow payments ── */
+  const PAY = { pending: ["Waiting for M-Pesa", ""], failed: ["Failed", "r"], held: ["Held in escrow", "a"], releasing: ["Releasing", "b"], "payout-processing": ["Paying provider", "b"], "payout-pending": ["Pay provider by hand", "r"], "paid-out": ["Paid to provider", "g"], refunding: ["Refunding", "b"], "refund-processing": ["Refunding", "b"], "refund-pending": ["Refund by hand", "r"], refunded: ["Refunded", ""] };
+  const chipPay = (p) => { const v = PAY[p.status] || [p.status, ""]; return `<span class="chip ${v[1]}">${esc(v[0])}</span>${p.disputed && p.status === "held" ? '<span class="chip r">Refund requested</span>' : ""}`; };
+  let pf = "action";
+  async function payments() {
+    loading();
+    const d = await api("/admin/payments").catch(() => null);
+    if (!d || !d.success) { main().innerHTML = `<div class="empty">${esc((d && d.message) || "Could not load")}</div>`; return; }
+    const s = d.summary, c = d.config;
+    const needs = (p) => (p.status === "held" && p.disputed) || ["payout-pending", "refund-pending"].includes(p.status);
+    const pb = $("#pay-badge"); const nn = d.payments.filter(needs).length; pb.textContent = nn; pb.classList.toggle("hidden", !nn);
+    const filters = { action: ["Needs action", needs], held: ["Held", (p) => p.status === "held"], done: ["Paid out", (p) => p.status === "paid-out"], refunded: ["Refunded", (p) => p.status === "refunded"], all: ["All", (p) => p.status !== "pending" && p.status !== "failed"], failed: ["Failed / unpaid", (p) => p.status === "pending" || p.status === "failed"] };
+    const list = d.payments.filter(filters[pf][1]);
+    main().innerHTML = `
+      ${!c.escrow ? `<div class="card" style="border-left:4px solid #ef4444;margin-bottom:14px"><b>Escrow is OFF.</b> Add the M-Pesa keys in Railway (MPESA_CONSUMER_KEY, MPESA_CONSUMER_SECRET, MPESA_SHORTCODE, MPESA_PASSKEY, MPESA_CALLBACK_URL) to turn it on. Until then, jobs work as before with no payment step.</div>` : ""}
+      ${c.escrow && !c.automaticPayouts ? `<div class="card" style="border-left:4px solid #f59e0b;margin-bottom:14px"><b>Automatic payouts are off.</b> Providers' payouts wait here for you to pay by hand. Add MPESA_INITIATOR_NAME and MPESA_SECURITY_CREDENTIAL (M-Pesa B2C) in Railway to pay them automatically.</div>` : ""}
+      <div class="grid">
+        <div class="card stat"><b>${kes(s.held)}</b><span>Held in escrow</span><small>${s.heldCount} job${s.heldCount === 1 ? "" : "s"}</small></div>
+        <div class="card stat"><b>${kes(s.commission)}</b><span>Fees earned (${c.commissionPercent}%)</span></div>
+        <div class="card stat"><b>${kes(s.payoutsDue)}</b><span>Payouts to pay by hand</span></div>
+        <div class="card stat"><b>${kes(s.refundsDue)}</b><span>Refunds to pay by hand</span></div>
+        <div class="card stat"><b>${s.disputes}</b><span>Refund requests</span></div>
+        <div class="card stat"><b>${kes(s.paidOut)}</b><span>Paid to providers</span></div>
+      </div>
+      <div class="toolbar" style="margin-top:14px"><select id="pf">${Object.entries(filters).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join("")}</select></div>
+      <div class="list">${list.map((p) => `
+        <div class="item" data-id="${esc(p.id)}"><div class="av" style="border-radius:12px;background:linear-gradient(135deg,#16a34a,#0ea5e9)"><i class="fas fa-shield-alt"></i></div><div class="t"><b>${esc(p.jobTitle || "Job")}</b>
+          <div class="meta"><span><i class="fas fa-user"></i> ${esc(p.clientName || "—")}</span><span><i class="fas fa-hard-hat"></i> ${esc(p.providerName || "—")}</span><span><b>${kes(p.amount)}</b> · fee ${kes(p.commission)} · provider ${kes(p.providerAmount)}</span><span>${when(p.heldAt || p.createdAt)}</span></div>
+          <div>${chipPay(p)}${p.mpesaReceiptNumber ? `<span class="chip">${esc(p.mpesaReceiptNumber)}</span>` : ""}</div></div></div>`).join("") || `<div class="empty">Nothing here</div>`}</div>`;
+    $("#pf").value = pf; $("#pf").onchange = (e) => { pf = e.target.value; payments(); };
+    main().querySelectorAll(".item").forEach((el) => el.onclick = () => openPayment(d.payments.find((p) => p.id === el.dataset.id)));
+  }
+  function openPayment(p) {
+    const dr = drawer("");
+    const act = (a, label, cls, ask) => `<button class="btn ${cls}" data-act="${a}" data-ask="${esc(ask || "")}">${label}</button>`;
+    const acts = [];
+    if (p.status === "held") { acts.push(act("release", '<i class="fas fa-check"></i> Release to provider', "ok", "Note (optional), e.g. Work checked and done:")); acts.push(act("refund", '<i class="fas fa-undo"></i> Refund client', "danger", "Reason shown to both parties:")); }
+    if (p.status === "payout-pending") { acts.push(act("mark-paid-out", '<i class="fas fa-check-double"></i> I paid the provider', "ok", `M-Pesa or bank reference for the ${kes(p.providerAmount)} you sent to ${p.payoutPhone || "the provider"}:`)); acts.push(act("retry", '<i class="fas fa-redo"></i> Try automatic payout again', "ghost")); }
+    if (p.status === "refund-pending") { acts.push(act("mark-refunded", '<i class="fas fa-check-double"></i> I refunded the client', "ok", `M-Pesa or bank reference for the ${kes(p.amount)} you sent to ${p.refundPhone || p.phone || "the client"}:`)); acts.push(act("retry", '<i class="fas fa-redo"></i> Try automatic refund again', "ghost")); }
+    dr.body.innerHTML = `
+      <h3>${esc(p.jobTitle || "Job")}</h3><div>${chipPay(p)}</div>
+      <dl class="kv"><dt>Client</dt><dd><a href="#" data-user="${esc(p.clientId)}">${esc(p.clientName || p.clientId)}</a> · pays from ${esc(p.phone || "—")}</dd>
+        <dt>Provider</dt><dd><a href="#" data-user="${esc(p.providerId)}">${esc(p.providerName || p.providerId)}</a>${p.payoutPhone ? " · paid to " + esc(p.payoutPhone) : ""}</dd>
+        <dt>Amount</dt><dd><b>${kes(p.amount)}</b></dd><dt>ServiceHub fee</dt><dd>${kes(p.commission)} (${Math.round((p.commissionRate || 0) * 1000) / 10}%)</dd><dt>To provider</dt><dd>${kes(p.providerAmount)}</dd>
+        <dt>M-Pesa receipt</dt><dd>${esc(p.mpesaReceiptNumber || "—")}</dd>${p.payoutReceipt ? `<dt>Payout ref</dt><dd>${esc(p.payoutReceipt)}</dd>` : ""}${p.refundReceipt ? `<dt>Refund ref</dt><dd>${esc(p.refundReceipt)}</dd>` : ""}
+        ${p.disputeReason ? `<dt>Refund reason</dt><dd>${esc(p.disputeReason)}</dd>` : ""}${p.b2cError ? `<dt>M-Pesa error</dt><dd>${esc(p.b2cError)}</dd>` : ""}</dl>
+      ${acts.length ? `<div class="acts">${acts.join("")}</div>` : ""}
+      <h2>History</h2>${(p.history || []).slice().reverse().map((h) => `<div class="row"><div class="t"><b>${esc((PAY[h.status] || [h.status])[0])}</b><small>${esc(h.note || "")}${h.by ? " · " + esc(h.by) : ""}</small></div><small>${when(h.at)}</small></div>`).join("") || '<div class="empty">—</div>'}`;
+    dr.body.querySelectorAll("[data-user]").forEach((a) => a.onclick = (e) => { e.preventDefault(); openUser(a.dataset.user); });
+    dr.body.querySelectorAll("button[data-act]").forEach((b) => b.onclick = async () => {
+      let note = "";
+      if (b.dataset.ask) { note = prompt(b.dataset.ask, ""); if (note === null) return; }
+      if (["release", "refund"].includes(b.dataset.act) && !confirmText(b.dataset.act === "release" ? `Release ${kes(p.providerAmount)} to ${p.providerName}? This completes the job.` : `Refund ${kes(p.amount)} to ${p.clientName}? This cancels the job.`)) return;
+      if (/^mark-/.test(b.dataset.act) && !note.trim()) { toast("Enter the payment reference"); return; }
+      b.disabled = true;
+      const r = await api(`/admin/payments/${encodeURIComponent(p.id)}/${b.dataset.act}`, { method: "POST", body: JSON.stringify({ reason: note, reference: note }) }).catch(() => null);
+      if (r && r.success) { toast("Done"); dr.close(); payments(); } else { b.disabled = false; toast((r && r.message) || "Could not update"); }
+    });
   }
 
   /* ── Contact messages ── */
