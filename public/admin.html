@@ -319,8 +319,9 @@ h2{font-size:1.1rem;margin:22px 0 10px}
     const filters = { action: ["Needs action", needs], held: ["Held", (p) => p.status === "held"], done: ["Paid out", (p) => p.status === "paid-out"], refunded: ["Refunded", (p) => p.status === "refunded"], all: ["All", (p) => p.status !== "pending" && p.status !== "failed"], failed: ["Failed / unpaid", (p) => p.status === "pending" || p.status === "failed"] };
     const list = d.payments.filter(filters[pf][1]);
     main().innerHTML = `
-      ${!c.escrow ? `<div class="card" style="border-left:4px solid #ef4444;margin-bottom:14px"><b>Escrow is OFF.</b> Add the M-Pesa keys in Railway (MPESA_CONSUMER_KEY, MPESA_CONSUMER_SECRET, MPESA_SHORTCODE, MPESA_PASSKEY, MPESA_CALLBACK_URL) to turn it on. Until then, jobs work as before with no payment step.</div>` : ""}
-      ${c.escrow && !c.automaticPayouts ? `<div class="card" style="border-left:4px solid #f59e0b;margin-bottom:14px"><b>Automatic payouts are off.</b> Providers' payouts wait here for you to pay by hand. Add MPESA_INITIATOR_NAME and MPESA_SECURITY_CREDENTIAL (M-Pesa B2C) in Railway to pay them automatically.</div>` : ""}
+      ${!c.escrow ? `<div class="card" style="border-left:4px solid #ef4444;margin-bottom:14px"><b>Escrow is OFF.</b> Add the M-Pesa keys (MPESA_CONSUMER_KEY, MPESA_CONSUMER_SECRET, MPESA_SHORTCODE, MPESA_PASSKEY, MPESA_CALLBACK_URL) and/or the Airtel Money keys (AIRTEL_CLIENT_ID, AIRTEL_CLIENT_SECRET) in Railway to turn it on. Until then, jobs work as before with no payment step.</div>` : ""}
+      ${c.escrow ? `<div class="card" style="margin-bottom:14px"><b>Clients can pay with:</b> ${[c.methods.mpesa && "M-Pesa", c.methods.airtel && "Airtel Money"].filter(Boolean).join(" and ")}.
+        <b>Automatic payouts:</b> M-Pesa ${c.automaticPayouts.mpesa ? "on" : "off (add MPESA_INITIATOR_NAME, MPESA_SECURITY_CREDENTIAL)"} · Airtel Money ${c.automaticPayouts.airtel ? "on" : "off (add AIRTEL_PIN, AIRTEL_PUBLIC_KEY)"}. Payouts that can't go automatically wait here for you to pay by hand.</div>` : ""}
       <div class="grid">
         <div class="card stat"><b>${kes(s.held)}</b><span>Held in escrow</span><small>${s.heldCount} job${s.heldCount === 1 ? "" : "s"}</small></div>
         <div class="card stat"><b>${kes(s.commission)}</b><span>Fees earned (${c.commissionPercent}%)</span></div>
@@ -333,7 +334,7 @@ h2{font-size:1.1rem;margin:22px 0 10px}
       <div class="list">${list.map((p) => `
         <div class="item" data-id="${esc(p.id)}"><div class="av" style="border-radius:12px;background:linear-gradient(135deg,#16a34a,#0ea5e9)"><i class="fas fa-shield-alt"></i></div><div class="t"><b>${esc(p.jobTitle || "Job")}</b>
           <div class="meta"><span><i class="fas fa-user"></i> ${esc(p.clientName || "—")}</span><span><i class="fas fa-hard-hat"></i> ${esc(p.providerName || "—")}</span><span><b>${kes(p.amount)}</b> · fee ${kes(p.commission)} · provider ${kes(p.providerAmount)}</span><span>${when(p.heldAt || p.createdAt)}</span></div>
-          <div>${chipPay(p)}${p.mpesaReceiptNumber ? `<span class="chip">${esc(p.mpesaReceiptNumber)}</span>` : ""}</div></div></div>`).join("") || `<div class="empty">Nothing here</div>`}</div>`;
+          <div>${chipPay(p)}<span class="chip">${p.method === "airtel" ? "Airtel Money" : "M-Pesa"}</span>${p.mpesaReceiptNumber ? `<span class="chip">${esc(p.mpesaReceiptNumber)}</span>` : ""}</div></div></div>`).join("") || `<div class="empty">Nothing here</div>`}</div>`;
     $("#pf").value = pf; $("#pf").onchange = (e) => { pf = e.target.value; payments(); };
     main().querySelectorAll(".item").forEach((el) => el.onclick = () => openPayment(d.payments.find((p) => p.id === el.dataset.id)));
   }
@@ -342,14 +343,14 @@ h2{font-size:1.1rem;margin:22px 0 10px}
     const act = (a, label, cls, ask) => `<button class="btn ${cls}" data-act="${a}" data-ask="${esc(ask || "")}">${label}</button>`;
     const acts = [];
     if (p.status === "held") { acts.push(act("release", '<i class="fas fa-check"></i> Release to provider', "ok", "Note (optional), e.g. Work checked and done:")); acts.push(act("refund", '<i class="fas fa-undo"></i> Refund client', "danger", "Reason shown to both parties:")); }
-    if (p.status === "payout-pending") { acts.push(act("mark-paid-out", '<i class="fas fa-check-double"></i> I paid the provider', "ok", `M-Pesa or bank reference for the ${kes(p.providerAmount)} you sent to ${p.payoutPhone || "the provider"}:`)); acts.push(act("retry", '<i class="fas fa-redo"></i> Try automatic payout again', "ghost")); }
-    if (p.status === "refund-pending") { acts.push(act("mark-refunded", '<i class="fas fa-check-double"></i> I refunded the client', "ok", `M-Pesa or bank reference for the ${kes(p.amount)} you sent to ${p.refundPhone || p.phone || "the client"}:`)); acts.push(act("retry", '<i class="fas fa-redo"></i> Try automatic refund again', "ghost")); }
+    if (p.status === "payout-pending") { acts.push(act("mark-paid-out", '<i class="fas fa-check-double"></i> I paid the provider', "ok", `Mobile money or bank reference for the ${kes(p.providerAmount)} you sent to ${p.payoutPhone || "the provider"}:`)); acts.push(act("retry", '<i class="fas fa-redo"></i> Try automatic payout again', "ghost")); }
+    if (p.status === "refund-pending") { acts.push(act("mark-refunded", '<i class="fas fa-check-double"></i> I refunded the client', "ok", `Mobile money or bank reference for the ${kes(p.amount)} you sent to ${p.refundPhone || p.phone || "the client"}:`)); acts.push(act("retry", '<i class="fas fa-redo"></i> Try automatic refund again', "ghost")); }
     dr.body.innerHTML = `
       <h3>${esc(p.jobTitle || "Job")}</h3><div>${chipPay(p)}</div>
-      <dl class="kv"><dt>Client</dt><dd><a href="#" data-user="${esc(p.clientId)}">${esc(p.clientName || p.clientId)}</a> · pays from ${esc(p.phone || "—")}</dd>
-        <dt>Provider</dt><dd><a href="#" data-user="${esc(p.providerId)}">${esc(p.providerName || p.providerId)}</a>${p.payoutPhone ? " · paid to " + esc(p.payoutPhone) : ""}</dd>
+      <dl class="kv"><dt>Client</dt><dd><a href="#" data-user="${esc(p.clientId)}">${esc(p.clientName || p.clientId)}</a> · paid by ${p.method === "airtel" ? "Airtel Money" : "M-Pesa"} from ${esc(p.phone || "—")}</dd>
+        <dt>Provider</dt><dd><a href="#" data-user="${esc(p.providerId)}">${esc(p.providerName || p.providerId)}</a>${p.payoutPhone ? " · paid to " + esc(p.payoutPhone) + (p.payoutChannel ? " (" + (p.payoutChannel === "airtel" ? "Airtel Money" : "M-Pesa") + ")" : "") : ""}</dd>
         <dt>Amount</dt><dd><b>${kes(p.amount)}</b></dd><dt>ServiceHub fee</dt><dd>${kes(p.commission)} (${Math.round((p.commissionRate || 0) * 1000) / 10}%)</dd><dt>To provider</dt><dd>${kes(p.providerAmount)}</dd>
-        <dt>M-Pesa receipt</dt><dd>${esc(p.mpesaReceiptNumber || "—")}</dd>${p.payoutReceipt ? `<dt>Payout ref</dt><dd>${esc(p.payoutReceipt)}</dd>` : ""}${p.refundReceipt ? `<dt>Refund ref</dt><dd>${esc(p.refundReceipt)}</dd>` : ""}
+        <dt>Payment receipt</dt><dd>${esc(p.mpesaReceiptNumber || "—")}</dd>${p.payoutReceipt ? `<dt>Payout ref</dt><dd>${esc(p.payoutReceipt)}</dd>` : ""}${p.refundReceipt ? `<dt>Refund ref</dt><dd>${esc(p.refundReceipt)}</dd>` : ""}
         ${p.disputeReason ? `<dt>Refund reason</dt><dd>${esc(p.disputeReason)}</dd>` : ""}${p.b2cError ? `<dt>M-Pesa error</dt><dd>${esc(p.b2cError)}</dd>` : ""}</dl>
       ${acts.length ? `<div class="acts">${acts.join("")}</div>` : ""}
       <h2>History</h2>${(p.history || []).slice().reverse().map((h) => `<div class="row"><div class="t"><b>${esc((PAY[h.status] || [h.status])[0])}</b><small>${esc(h.note || "")}${h.by ? " · " + esc(h.by) : ""}</small></div><small>${when(h.at)}</small></div>`).join("") || '<div class="empty">—</div>'}`;

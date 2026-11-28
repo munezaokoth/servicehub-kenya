@@ -12,9 +12,11 @@
 //      ESCROW_AUTO_RELEASE_DAYS (default 7), the money is released automatically.
 
 const { v4: uuidv4 } = require("uuid");
+const crypto = require("crypto");
 const admin = require("firebase-admin");
 const firebase = require("../config/firebase");
 const mpesa = require("./mpesa");
+const airtel = require("./airtel");
 
 const C = () => firebase.COLLECTIONS;
 const col = (n) => firebase.db.collection(n);
@@ -29,10 +31,16 @@ const AUTO_RELEASE_DAYS = (() => {
   return isFinite(d) && d >= 0 ? d : 7;
 })();
 
-// Escrow is on when it isn't switched off and M-Pesa collection is configured
-function enabled() {
-  return process.env.ESCROW_ENABLED !== "false" && mpesa.isConfigured();
+// Escrow is on when it isn't switched off and M-Pesa or Airtel Money collection is configured
+function methods() {
+  return { mpesa: mpesa.isConfigured(), airtel: airtel.isConfigured() };
 }
+function enabled() {
+  const m = methods();
+  return process.env.ESCROW_ENABLED !== "false" && (m.mpesa || m.airtel);
+}
+const METHOD_NAME = { mpesa: "M-Pesa", airtel: "Airtel Money" };
+const shortId = (prefix) => prefix + crypto.randomBytes(8).toString("hex").toUpperCase();
 
 function split(amount) {
   const a = Math.round(Number(amount) || 0);
@@ -41,7 +49,7 @@ function split(amount) {
 }
 
 function publicConfig() {
-  return { escrow: enabled(), commissionRate: COMMISSION_RATE, commissionPercent: Math.round(COMMISSION_RATE * 1000) / 10, autoReleaseDays: AUTO_RELEASE_DAYS, automaticPayouts: mpesa.b2cConfigured() };
+  return { escrow: enabled(), methods: methods(), commissionRate: COMMISSION_RATE, commissionPercent: Math.round(COMMISSION_RATE * 1000) / 10, autoReleaseDays: AUTO_RELEASE_DAYS, automaticPayouts: { mpesa: mpesa.b2cConfigured(), airtel: airtel.payoutConfigured() } };
 }
 
 function ev(type, label, by, note) {
@@ -63,25 +71,36 @@ async function paymentFor(job) {
 }
 
 // ── 1. Client starts paying ───────────────────────────────────────────────
-async function startPayment(jobDoc, user, phone) {
+async function startPayment(jobDoc, user, phone, method) {
+  method = method === "airtel" ? "airtel" : "mpesa";
   const job = jobDoc.data();
   if (!enabled()) return { ok: false, code: 503, message: "Payments through ServiceHub are not available right now. Please try again later." };
   if (job.clientId !== user.uid) return { ok: false, code: 403, message: "Only the client who posted this job can pay for it" };
   if (job.status !== "awaiting-payment") return { ok: false, code: 400, message: job.paymentStatus === "held" ? "This job is already paid" : "This job is not waiting for payment" };
   const { amount, commission, providerAmount, commissionRate } = split(job.acceptedAmount);
   if (!amount || amount < 1) return { ok: false, code: 400, message: "This job has no agreed amount to pay" };
-  if (amount > 250000) return { ok: false, code: 400, message: "M-Pesa can take at most KES 250,000 in one payment. Please contact ServiceHub support for this job." };
+  if (!methods()[method]) return { ok: false, code: 400, message: `${METHOD_NAME[method]} payments are not available right now. Please choose another way to pay.` };
+  if (amount > 250000) return { ok: false, code: 400, message: "Mobile money can take at most KES 250,000 in one payment. Please contact ServiceHub support for this job." };
   const msisdn = mpesa.normalisePhone(phone || "");
-  if (!/^254(7|1)\d{8}$/.test(msisdn)) return { ok: false, code: 422, message: "Enter a valid Safaricom M-Pesa number, e.g. 0712 345 678" };
+  if (!/^254(7|1)\d{8}$/.test(msisdn)) return { ok: false, code: 422, message: `Enter a valid ${METHOD_NAME[method]} number, e.g. ${method === "airtel" ? "0733 123 456" : "0712 345 678"}` };
+  if (method === "mpesa" && airtel.isAirtelNumber(msisdn)) return { ok: false, code: 422, message: "That is an Airtel number. Choose Airtel Money, or enter your Safaricom M-Pesa number." };
+  if (method === "airtel" && !airtel.isAirtelNumber(msisdn)) return { ok: false, code: 422, message: "That doesn't look like an Airtel number. Enter your Airtel Money number, or choose M-Pesa." };
 
   // A payment prompt sent in the last 2 minutes is still open: don't send another
   const prev = await paymentFor(job);
   if (prev && prev.data().status === "pending" && Date.now() - new Date(prev.data().createdAt).getTime() < 120000) {
-    return { ok: true, paymentId: prev.id, checkoutRequestId: prev.data().checkoutRequestId, message: "A payment request is already on your phone. Enter your M-Pesa PIN to finish." };
+    return { ok: true, paymentId: prev.id, checkoutRequestId: prev.data().checkoutRequestId, method: prev.data().method || "mpesa", message: `A payment request is already on your phone. Enter your ${METHOD_NAME[prev.data().method || "mpesa"]} PIN to finish.` };
   }
 
-  const stk = await mpesa.initiateSTKPush({ phone: msisdn, amount, accountRef: `SH-${jobDoc.id.slice(0, 8).toUpperCase()}`, description: "ServiceHub escrow" });
-  if (String(stk.ResponseCode) !== "0") return { ok: false, code: 400, message: stk.ResponseDescription || stk.errorMessage || "M-Pesa could not send the payment request" };
+  let stk = {}, airtelTxnId = null;
+  if (method === "airtel") {
+    airtelTxnId = shortId("SH");
+    const r = await airtel.collect({ phone: msisdn, amount, reference: `ServiceHub ${jobDoc.id.slice(0, 8).toUpperCase()}`, id: airtelTxnId });
+    if (!r.ok) return { ok: false, code: 400, message: r.message || "Airtel Money could not send the payment request" };
+  } else {
+    stk = await mpesa.initiateSTKPush({ phone: msisdn, amount, accountRef: `SH-${jobDoc.id.slice(0, 8).toUpperCase()}`, description: "ServiceHub escrow" });
+    if (String(stk.ResponseCode) !== "0") return { ok: false, code: 400, message: stk.ResponseDescription || stk.errorMessage || "M-Pesa could not send the payment request" };
+  }
 
   const id = uuidv4(), t = now();
   await col(C().PAYMENTS).doc(id).set({
@@ -89,12 +108,12 @@ async function startPayment(jobDoc, user, phone) {
     clientId: job.clientId, clientName: job.clientName || user.name || "", providerId: job.assignedProviderId, providerName: job.assignedProviderName || "",
     userId: user.uid, userEmail: user.email || null, userName: user.name || null,
     phone: msisdn, amount, commission, providerAmount, commissionRate,
-    merchantRequestId: stk.MerchantRequestID, checkoutRequestId: stk.CheckoutRequestID,
+    method, merchantRequestId: stk.MerchantRequestID || null, checkoutRequestId: stk.CheckoutRequestID || null, airtelTxnId,
     status: "pending", history: [{ status: "pending", note: "Payment request sent to " + msisdn, by: user.name || user.uid, at: t }],
     createdAt: t, updatedAt: t,
   });
   await jobDoc.ref.update({ escrowPaymentId: id, paymentStatus: "pending", updatedAt: t });
-  return { ok: true, paymentId: id, checkoutRequestId: stk.CheckoutRequestID, message: "Check your phone and enter your M-Pesa PIN to pay." };
+  return { ok: true, paymentId: id, checkoutRequestId: stk.CheckoutRequestID || null, method, message: `Check your phone and enter your ${METHOD_NAME[method]} PIN to pay.` };
 }
 
 // ── 2. Money received: confirm with Safaricom, hold it, start the job ─────
@@ -103,8 +122,15 @@ async function startPayment(jobDoc, user, phone) {
 async function confirmPayment(payDoc, hint) {
   const p = payDoc.data();
   if (p.status !== "pending") return p.status;
-  let ok = false, desc = "", receipt = (hint && hint.mpesaReceiptNumber) || null, failed = false;
-  try {
+  let ok = false, desc = "", receipt = (hint && (hint.mpesaReceiptNumber || hint.airtelMoneyId)) || null, failed = false;
+  if (p.method === "airtel") {
+    try {
+      const st = await airtel.collectStatus(p.airtelTxnId);
+      if (st.status === "TS") { ok = true; receipt = st.airtelMoneyId || receipt; }
+      else if (st.status === "TF") { failed = true; desc = st.message || "Payment was not completed"; }
+      else return "pending";
+    } catch (e) { return "pending"; }
+  } else try {
     const q = await mpesa.querySTKPush(p.checkoutRequestId);
     const code = String(q.ResultCode);
     if (code === "0") ok = true;
@@ -147,6 +173,12 @@ async function confirmPayment(payDoc, hint) {
   notify(p.clientId, "payment_held", { jobId: p.jobId, title: p.jobTitle, message: `Payment received. KES ${p.amount.toLocaleString()} is held safely and goes to the provider only when you confirm the job is done.` });
   try { require("./email").sendPaymentConfirmationEmail({ email: p.userEmail, name: p.userName, amount: p.amount, mpesaCode: receipt, jobTitle: p.jobTitle }).catch(() => {}); } catch (e) {}
   return "held";
+}
+
+async function confirmByAirtelId(airtelTxnId, hint) {
+  const snap = await col(C().PAYMENTS).where("airtelTxnId", "==", airtelTxnId).limit(1).get();
+  if (snap.empty) return null;
+  return confirmPayment(snap.docs[0], hint);
 }
 
 async function confirmByCheckoutId(checkoutRequestId, hint) {
@@ -193,19 +225,39 @@ async function sendPayout(ref, p, kind, by) {
   const phone = kind === "payout" ? p.payoutPhone : p.phone;
   const pending = kind === "payout" ? "payout-pending" : "refund-pending";
   const processing = kind === "payout" ? "payout-processing" : "refund-processing";
+  // Providers are paid on the network of their number; refunds go back the way the client paid
+  const channel = kind === "refund" ? (p.method === "airtel" ? "airtel" : "mpesa") : (phone && airtel.isAirtelNumber(phone) ? "airtel" : "mpesa");
+  const auto = channel === "airtel" ? airtel.payoutConfigured() : mpesa.b2cConfigured();
   if (!phone) {
     await ref.update({ status: pending, updatedAt: t, history: hist(pending, kind === "payout" ? "Provider has no valid M-Pesa number. Pay by hand." : "No number to refund to. Refund by hand.", by) });
     return;
   }
-  if (!mpesa.b2cConfigured() || amount < 10) {
-    await ref.update({ status: pending, [kind + "Phone"]: phone, updatedAt: t, history: hist(pending, `Pay KES ${amount} to ${phone} by hand`, by) });
-    if (kind === "payout") notify(p.providerId, "payout_pending", { jobId: p.jobId, title: p.jobTitle, message: `KES ${amount.toLocaleString()} for "${p.jobTitle}" is being paid to your M-Pesa ${phone}.` });
+  if (!auto || amount < 10) {
+    await ref.update({ status: pending, [kind + "Phone"]: phone, payoutChannel: channel, updatedAt: t, history: hist(pending, `Pay KES ${amount} to ${phone} (${METHOD_NAME[channel]}) by hand`, by) });
+    if (kind === "payout") notify(p.providerId, "payout_pending", { jobId: p.jobId, title: p.jobTitle, message: `KES ${amount.toLocaleString()} for "${p.jobTitle}" is being paid to your ${METHOD_NAME[channel]} ${phone}.` });
+    return;
+  }
+  if (channel === "airtel") {
+    const txn = shortId("SHP");
+    try {
+      const r = await airtel.disburse({ phone, amount, reference: kind === "payout" ? "ServiceHub payout" : "ServiceHub refund", id: txn });
+      if (r.done) { await finishPayout(ref, { ...p, b2cKind: kind }, true, r.airtelMoneyId || txn, "", { [kind + "Phone"]: phone, payoutChannel: "airtel", airtelPayoutId: txn }); return; }
+      if (r.accepted && !r.failed) {
+        await ref.update({ status: processing, [kind + "Phone"]: phone, payoutChannel: "airtel", airtelPayoutId: txn, b2cKind: kind, updatedAt: t, history: hist(processing, `Sending KES ${amount} to ${phone} (Airtel Money)`, by) });
+        return;
+      }
+      await ref.update({ status: pending, [kind + "Phone"]: phone, payoutChannel: "airtel", b2cError: r.message || "Airtel refused", updatedAt: t, history: hist(pending, "Automatic Airtel payment failed: " + (r.message || "refused") + ". Pay by hand.", by) });
+    } catch (e) {
+      const msg = (e.response && e.response.data && ((e.response.data.status && e.response.data.status.message) || e.response.data.error_description)) || e.message;
+      console.error("Airtel disbursement error:", msg);
+      await ref.update({ status: pending, [kind + "Phone"]: phone, payoutChannel: "airtel", b2cError: String(msg).slice(0, 200), updatedAt: t, history: hist(pending, "Automatic Airtel payment failed: " + msg + ". Pay by hand.", by) });
+    }
     return;
   }
   try {
     const r = await mpesa.b2cPayment({ phone, amount, remarks: kind === "payout" ? `ServiceHub payout ${p.jobTitle}` : `ServiceHub refund ${p.jobTitle}`, occasion: p.jobId });
     if (String(r.ResponseCode) === "0") {
-      await ref.update({ status: processing, [kind + "Phone"]: phone, b2cConversationId: r.ConversationID || null, b2cOriginatorId: r.OriginatorConversationID || null, b2cKind: kind, updatedAt: t, history: hist(processing, `Sending KES ${amount} to ${phone}`, by) });
+      await ref.update({ status: processing, [kind + "Phone"]: phone, payoutChannel: "mpesa", b2cConversationId: r.ConversationID || null, b2cOriginatorId: r.OriginatorConversationID || null, b2cKind: kind, updatedAt: t, history: hist(processing, `Sending KES ${amount} to ${phone}`, by) });
       return;
     }
     await ref.update({ status: pending, [kind + "Phone"]: phone, b2cError: r.ResponseDescription || "B2C refused", updatedAt: t, history: hist(pending, "Automatic payment failed: " + (r.ResponseDescription || "refused") + ". Pay by hand.", by) });
@@ -221,17 +273,23 @@ async function b2cResult(parsed) {
   let snap = parsed.conversationId ? await col(C().PAYMENTS).where("b2cConversationId", "==", parsed.conversationId).limit(1).get() : null;
   if ((!snap || snap.empty) && parsed.originatorConversationId) snap = await col(C().PAYMENTS).where("b2cOriginatorId", "==", parsed.originatorConversationId).limit(1).get();
   if (!snap || snap.empty) return;
-  const d = snap.docs[0], p = d.data(), kind = p.b2cKind || "payout", t = now();
+  const d = snap.docs[0], p = d.data();
   if (!/processing$/.test(p.status)) return;
-  if (parsed.success) {
+  await finishPayout(d.ref, p, parsed.success, parsed.transactionId, parsed.resultDesc);
+}
+
+async function finishPayout(ref, p, success, receipt, desc, extra) {
+  const kind = p.b2cKind || "payout", t = now();
+  const channel = (extra && extra.payoutChannel) || p.payoutChannel || "mpesa", name = METHOD_NAME[channel];
+  if (success) {
     const done = kind === "payout" ? "paid-out" : "refunded";
-    await d.ref.update({ status: done, [kind + "Receipt"]: parsed.transactionId, [kind + "At"]: t, [kind + "Method"]: "mpesa-b2c", updatedAt: t, history: hist(done, `M-Pesa ${parsed.transactionId || ""}`.trim()) });
+    await ref.update({ ...(extra || {}), status: done, [kind + "Receipt"]: receipt || null, [kind + "At"]: t, [kind + "Method"]: channel === "airtel" ? "airtel-money" : "mpesa-b2c", updatedAt: t, history: hist(done, `${name} ${receipt || ""}`.trim()) });
     await col(C().JOBS).doc(p.jobId).update({ paymentStatus: done, updatedAt: t }).catch(() => {});
-    if (kind === "payout") notify(p.providerId, "payout_sent", { jobId: p.jobId, title: p.jobTitle, message: `KES ${p.providerAmount.toLocaleString()} for "${p.jobTitle}" has been sent to your M-Pesa${parsed.transactionId ? " (" + parsed.transactionId + ")" : ""}.` });
-    else notify(p.clientId, "refund_sent", { jobId: p.jobId, title: p.jobTitle, message: `Your refund of KES ${p.amount.toLocaleString()} for "${p.jobTitle}" has been sent to your M-Pesa.` });
+    if (kind === "payout") notify(p.providerId, "payout_sent", { jobId: p.jobId, title: p.jobTitle, message: `KES ${p.providerAmount.toLocaleString()} for "${p.jobTitle}" has been sent to your ${name}${receipt ? " (" + receipt + ")" : ""}.` });
+    else notify(p.clientId, "refund_sent", { jobId: p.jobId, title: p.jobTitle, message: `Your refund of KES ${p.amount.toLocaleString()} for "${p.jobTitle}" has been sent to your ${name}.` });
   } else {
     const pending = kind === "payout" ? "payout-pending" : "refund-pending";
-    await d.ref.update({ status: pending, b2cError: parsed.resultDesc, updatedAt: t, history: hist(pending, "M-Pesa payment failed: " + parsed.resultDesc + ". Pay by hand.") });
+    await ref.update({ ...(extra || {}), status: pending, b2cError: desc || "failed", updatedAt: t, history: hist(pending, `${name} payment failed: ${desc || "failed"}. Pay by hand.`) });
   }
 }
 
@@ -323,6 +381,18 @@ async function autoReleaseSweep(completeJob) {
 // Payments still pending after their prompt: check with Safaricom once (missed callbacks)
 async function recheckPending() {
   if (!enabled()) return;
+  for (const st of ["payout-processing", "refund-processing"]) {
+    const ps = await col(C().PAYMENTS).where("status", "==", st).get();
+    for (const d of ps.docs) {
+      const p = d.data();
+      if (p.payoutChannel !== "airtel" || !p.airtelPayoutId) continue;
+      try {
+        const r = await airtel.disburseStatus(p.airtelPayoutId);
+        if (r.status === "TS") await finishPayout(d.ref, p, true, r.airtelMoneyId || p.airtelPayoutId, "");
+        else if (r.status === "TF") await finishPayout(d.ref, p, false, null, r.message || "Airtel payment failed");
+      } catch (e) {}
+    }
+  }
   const snap = await col(C().PAYMENTS).where("status", "==", "pending").get();
   for (const d of snap.docs) {
     const p = d.data();
@@ -339,4 +409,4 @@ async function recheckPending() {
   }
 }
 
-module.exports = { enabled, split, publicConfig, startPayment, confirmPayment, confirmByCheckoutId, release, refund, requestRefund, markPaid, retryPayout, b2cResult, autoReleaseSweep, recheckPending, paymentFor, COMMISSION_RATE, AUTO_RELEASE_DAYS };
+module.exports = { enabled, methods, confirmByAirtelId, finishPayout, split, publicConfig, startPayment, confirmPayment, confirmByCheckoutId, release, refund, requestRefund, markPaid, retryPayout, b2cResult, autoReleaseSweep, recheckPending, paymentFor, COMMISSION_RATE, AUTO_RELEASE_DAYS };

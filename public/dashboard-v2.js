@@ -21,7 +21,10 @@ const SH_QSTATUS = { "awaiting-provider": ["Accepted · awaiting provider", "#6a
 const shChip = (map, key) => { const [t, c, b] = map[key] || [key, "#555", "#eee"]; return `<span class="sh-chip" style="color:${c};background:${b}">${shEsc(t)}</span>`; };
 
 /* ── Escrow: the client pays into ServiceHub, the provider is paid when the job is done ── */
-let shPayCfg = { escrow: false, commissionRate: 0.05, commissionPercent: 5, autoReleaseDays: 7 };
+let shPayCfg = { escrow: false, methods: { mpesa: false, airtel: false }, commissionRate: 0.05, commissionPercent: 5, autoReleaseDays: 7 };
+const SH_METHOD = { mpesa: "M-Pesa", airtel: "Airtel Money" };
+const shIsAirtel = (ph) => { let d = String(ph || "").replace(/\D/g, ""); if (d.startsWith("254")) d = d.slice(3); if (d.startsWith("0")) d = d.slice(1); return /^(73\d|75[0-6]|762|78\d|10[0-2])\d{6}$/.test(d); };
+const shWallet = () => { const m = shPayCfg.methods || {}; return m.mpesa && m.airtel ? "M-Pesa or Airtel Money" : m.airtel ? "Airtel Money" : "M-Pesa"; };
 fetch((typeof API_BASE !== "undefined" ? API_BASE : "/api") + "/payments/config").then((r) => r.json()).then((d) => { if (d && d.success) shPayCfg = d; }).catch(() => {});
 const shNet = (amount) => Math.round(Number(amount || 0)) - Math.round(Number(amount || 0) * (shPayCfg.commissionRate || 0));
 const SH_PAY = {
@@ -34,7 +37,7 @@ function shPayLine(job, forProvider) {
     ? `<div class="sh-assigned" style="background:#e8f5e9;color:#1b5e20"><i class="fas fa-shield-alt"></i> <b>${amt}</b> is secured in ServiceHub escrow. You'll receive <b>${shKES(shNet(job.acceptedAmount))}</b> (after the ${shPayCfg.commissionPercent}% ServiceHub fee) when the client confirms the job is done.${job.refundRequested ? ` <b style="color:#c62828">The client asked for a refund. ServiceHub is reviewing it.</b>` : ""}</div>`
     : `<div class="sh-assigned" style="background:#e8f5e9;color:#1b5e20"><i class="fas fa-shield-alt"></i> <b>${amt}</b> is held safely in ServiceHub escrow. It goes to the provider only when you confirm the job is done.${job.refundRequested ? ` <b>Refund requested. ServiceHub is reviewing it.</b>` : ""}</div>`;
   if (["released", "paid-out"].includes(ps)) return forProvider
-    ? `<div class="sh-assigned" style="background:#e3f2fd;color:#0d47a1"><i class="fas fa-money-check-alt"></i> ${ps === "paid-out" ? "Paid to you" : "Being paid to your M-Pesa"}: <b>${shKES(shNet(job.acceptedAmount))}</b> (${amt} minus the ${shPayCfg.commissionPercent}% ServiceHub fee)</div>`
+    ? `<div class="sh-assigned" style="background:#e3f2fd;color:#0d47a1"><i class="fas fa-money-check-alt"></i> ${ps === "paid-out" ? "Paid to you" : "Being paid to your mobile money"}: <b>${shKES(shNet(job.acceptedAmount))}</b> (${amt} minus the ${shPayCfg.commissionPercent}% ServiceHub fee)</div>`
     : `<div class="sh-assigned" style="background:#e3f2fd;color:#0d47a1"><i class="fas fa-money-check-alt"></i> Your ${amt} payment was released to the provider.</div>`;
   if (ps === "refunded") return `<div class="sh-assigned" style="background:#eeeeee;color:#424242"><i class="fas fa-undo"></i> ${forProvider ? "The client was refunded" : `Your ${amt} was refunded`}.</div>`;
   return "";
@@ -57,26 +60,40 @@ function shPayEscrow(jobId) {
   if (!job) return;
   const m = shPayModal(), body = document.getElementById("sh-pay-body");
   const phone = (typeof currentUser !== "undefined" && currentUser && currentUser.phone) || "";
+  const avail = ["mpesa", "airtel"].filter((k) => (shPayCfg.methods || {})[k]);
+  window.shPayMethod = avail.includes("airtel") && shIsAirtel(phone) ? "airtel" : avail[0] || "mpesa";
+  const picker = avail.length > 1 ? `<div style="display:flex;gap:8px;margin:4px 0 12px" role="radiogroup" aria-label="Pay with">${avail.map((k) => `<button type="button" class="sh-btn ghost sh-pm" data-m="${k}" role="radio" onclick="shPickMethod('${k}','${job.id}')" style="flex:1;justify-content:center;font-weight:700"><i class="fas fa-${k === "mpesa" ? "mobile-alt" : "sim-card"}"></i> ${SH_METHOD[k]}</button>`).join("")}</div>` : "";
   body.innerHTML = `
     <div class="sh-qd-row"><span>Job</span><b>${shEsc(job.title)}</b></div>
     <div class="sh-qd-row"><span>Provider</span><span>${shEsc(job.assignedProviderName || "")}</span></div>
     <div class="sh-qd-row"><span>Amount</span><b style="color:var(--primary);font-size:1.15rem">${shKES(job.acceptedAmount)}</b></div>
     <p style="font-size:.86rem;color:var(--dark-gray);margin:12px 0"><i class="fas fa-lock" style="color:#2e7d32"></i> ServiceHub holds this money safely. The provider is paid only after you confirm the job is done. If something goes wrong, you can ask for a refund.</p>
-    <label class="form-label" for="sh-pay-phone">M-Pesa number to pay from</label>
+    ${picker}
+    <label class="form-label" for="sh-pay-phone" id="sh-pay-label">M-Pesa number to pay from</label>
     <input id="sh-pay-phone" class="form-control" type="tel" inputmode="tel" placeholder="0712 345 678" value="${shEsc(phone)}" style="margin-bottom:12px">
     <div id="sh-pay-status" style="font-size:.9rem;margin-bottom:10px"></div>
-    <button class="sh-btn ok" id="sh-pay-go" style="width:100%;justify-content:center" onclick="shPayNow('${job.id}')"><i class="fas fa-mobile-alt"></i> Pay ${shKES(job.acceptedAmount)} with M-Pesa</button>`;
+    <button class="sh-btn ok" id="sh-pay-go" style="width:100%;justify-content:center" onclick="shPayNow('${job.id}')"></button>`;
+  shPickMethod(window.shPayMethod, job.id);
   m.classList.add("active");
+}
+function shPickMethod(k, jobId) {
+  window.shPayMethod = k;
+  const job = shMyJobs.find((j) => j.id === jobId) || {};
+  document.querySelectorAll("#sh-pay-modal .sh-pm").forEach((b) => { const on = b.dataset.m === k; b.setAttribute("aria-checked", on); b.style.background = on ? (k === "airtel" ? "#e40000" : "#2e7d32") : ""; b.style.color = on ? "#fff" : ""; b.style.borderColor = on ? "transparent" : ""; });
+  const l = document.getElementById("sh-pay-label"); if (l) l.textContent = `${SH_METHOD[k]} number to pay from`;
+  const g = document.getElementById("sh-pay-go"); if (g) g.innerHTML = `<i class="fas fa-mobile-alt"></i> Pay ${shKES(job.acceptedAmount)} with ${SH_METHOD[k]}`;
+  const ph = document.getElementById("sh-pay-phone"); if (ph) ph.placeholder = k === "airtel" ? "0733 123 456" : "0712 345 678";
 }
 async function shPayNow(jobId) {
   const btn = document.getElementById("sh-pay-go"), st = document.getElementById("sh-pay-status");
   const phone = document.getElementById("sh-pay-phone").value.trim();
-  if (!phone) { st.innerHTML = `<span style="color:#c62828">Enter your M-Pesa number.</span>`; return; }
+  const method = window.shPayMethod || "mpesa";
+  if (!phone) { st.innerHTML = `<span style="color:#c62828">Enter your ${SH_METHOD[method]} number.</span>`; return; }
   btn.disabled = true;
   st.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Sending the payment request to your phone...`;
-  const d = await shApi(`/payments/escrow/${jobId}/pay`, { method: "POST", body: JSON.stringify({ phone }) }).catch(() => ({ success: false }));
+  const d = await shApi(`/payments/escrow/${jobId}/pay`, { method: "POST", body: JSON.stringify({ phone, method }) }).catch(() => ({ success: false }));
   if (!d.success) { btn.disabled = false; st.innerHTML = `<span style="color:#c62828">${shEsc(d.message || "Could not start the payment")}</span>`; return; }
-  st.innerHTML = `<i class="fas fa-mobile-alt"></i> <b>Check your phone</b> and enter your M-Pesa PIN. Waiting for M-Pesa...`;
+  st.innerHTML = `<i class="fas fa-mobile-alt"></i> <b>Check your phone</b> and enter your ${SH_METHOD[d.method || method]} PIN. Waiting for ${SH_METHOD[d.method || method]}...`;
   clearInterval(shPayPoll);
   const started = Date.now();
   shPayPoll = setInterval(async () => {
@@ -92,7 +109,7 @@ async function shPayNow(jobId) {
       st.innerHTML = `<span style="color:#c62828">${shEsc((r.payment && r.payment.resultDesc) || "The payment was not completed.")} You can try again.</span>`;
     } else if (Date.now() - started > 150000) {
       clearInterval(shPayPoll); btn.disabled = false;
-      st.innerHTML = `<span style="color:#b45309">We haven't heard from M-Pesa yet. If you paid, it will show here shortly. Otherwise, try again.</span>`;
+      st.innerHTML = `<span style="color:#b45309">We haven't heard from ${SH_METHOD[method]} yet. If you paid, it will show here shortly. Otherwise, try again.</span>`;
       loadMyJobs({ quiet: true });
     }
   }, 4000);
@@ -295,7 +312,7 @@ function shJobCard(job) {
       acts.push(`<button class="sh-btn ok" onclick="confirmJobCompletion('${job.id}')"><i class="fas fa-check-double"></i> Confirm Completion</button>`);
       acts.push(`<button class="sh-btn danger" onclick="rejectJobCompletion('${job.id}')"><i class="fas fa-flag"></i> Dispute</button>`);
     } else if (job.status === "awaiting-payment") {
-      if (job.paymentStatus !== "pending") acts.push(`<button class="sh-btn ok" onclick="shPayEscrow('${job.id}')"><i class="fas fa-mobile-alt"></i> Pay ${shKES(job.acceptedAmount)} with M-Pesa</button>`);
+      if (job.paymentStatus !== "pending") acts.push(`<button class="sh-btn ok" onclick="shPayEscrow('${job.id}')"><i class="fas fa-mobile-alt"></i> Pay ${shKES(job.acceptedAmount)} with ${shWallet()}</button>`);
       else acts.push(`<button class="sh-btn ok" onclick="shPayEscrow('${job.id}')"><i class="fas fa-sync"></i> Payment going through · check or retry</button>`);
       acts.push(`<button class="sh-btn ghost" onclick="shChooseAnother('${job.id}')"><i class="fas fa-user-friends"></i> Choose another provider</button>`);
     } else if (job.status !== "awaiting-provider" || !shPayCfg.escrow) {
@@ -343,7 +360,7 @@ function openQuote(jobId, quoteId) {
     <div class="sh-qd-row"><span>Submitted</span><span>${shDate(q.createdAt)}</span></div>
     <div class="sh-qd-row"><span>Status</span>${shChip(SH_QSTATUS, q.status)}</div>
     <div class="sh-qd-msg">${q.message ? shEsc(q.message) : "<i>No message included with this quote.</i>"}</div>
-    <p style="margin-top:12px;font-size:.82rem;color:var(--medium-gray)"><i class="fas fa-info-circle"></i> ${shPayCfg.escrow ? `After the provider accepts, you pay the agreed amount into ServiceHub escrow by M-Pesa. We hold it safely and pay the provider only when you confirm the job is done. Posting jobs and getting quotes is free for you.` : `Posting jobs and getting quotes is free.`}</p>`;
+    <p style="margin-top:12px;font-size:.82rem;color:var(--medium-gray)"><i class="fas fa-info-circle"></i> ${shPayCfg.escrow ? `After the provider accepts, you pay the agreed amount into ServiceHub escrow by ${shWallet()}. We hold it safely and pay the provider only when you confirm the job is done. Posting jobs and getting quotes is free for you.` : `Posting jobs and getting quotes is free.`}</p>`;
   const foot = [];
   foot.push(`<button class="sh-btn ghost" onclick="messageProvider('${q.providerId}','${job.id}')"><i class="fas fa-comments"></i> Message Provider</button>`);
   if (q.status === "pending" && job.status === "open") {
@@ -448,7 +465,7 @@ async function loadMyAssignedJobs(opts = {}) {
     ${offers.length ? `<div class="sh-assigned" style="margin:0 0 14px;background:#f3e5f5;color:#4a148c;font-weight:600"><i class="fas fa-bell"></i> You have ${offers.length} new job offer${offers.length > 1 ? "s" : ""}. Accept to start the job.</div>` : ""}
     ${offers.map((job) => `<div class="sh-job" style="border:2px solid #8e24aa"><div class="sh-job-top"><div><h3>${shEsc(job.title)}</h3>${meta(job)}</div>${shChip({ "awaiting-provider": ["New job offer", "#6a1b9a", "#f3e5f5"] }, "awaiting-provider")}</div>
         ${job.description ? `<div class="sh-empty" style="padding:0 20px 10px">${shEsc(job.description).slice(0, 220)}</div>` : ""}
-        ${shPayCfg.escrow && job.acceptedAmount ? `<div class="sh-assigned" style="background:#e8f5e9;color:#1b5e20"><i class="fas fa-shield-alt"></i> Agreed price <b>${shKES(job.acceptedAmount)}</b>. After you accept, the client pays into ServiceHub escrow. When they confirm the job is done, you receive <b>${shKES(shNet(job.acceptedAmount))}</b> on M-Pesa (after the ${shPayCfg.commissionPercent}% ServiceHub fee).</div>` : ""}
+        ${shPayCfg.escrow && job.acceptedAmount ? `<div class="sh-assigned" style="background:#e8f5e9;color:#1b5e20"><i class="fas fa-shield-alt"></i> Agreed price <b>${shKES(job.acceptedAmount)}</b>. After you accept, the client pays into ServiceHub escrow. When they confirm the job is done, you receive <b>${shKES(shNet(job.acceptedAmount))}</b> on the ${shWallet()} number on your profile (after the ${shPayCfg.commissionPercent}% ServiceHub fee).</div>` : ""}
         ${shPhotoStrip(job)}
         <div class="sh-actions" style="align-items:center"><label style="font-size:.85rem;color:var(--dark-gray)">Start date <input type="date" id="start-${job.id}" value="${today}" min="${today}" style="margin-left:6px;padding:7px;border:1px solid var(--light-gray);border-radius:8px"></label>
           <button class="sh-btn ok" onclick="providerAcceptJob('${job.id}')"><i class="fas fa-handshake"></i> Accept Job</button>
@@ -1175,5 +1192,5 @@ document.addEventListener("input", (e) => {
   if (!e.target || e.target.id !== "quote-amount") return;
   const out = document.getElementById("quote-net"); if (!out) return;
   const v = Number(e.target.value);
-  out.textContent = shPayCfg.escrow && v > 0 ? `You'll receive ${shKES(shNet(v))} on M-Pesa after the ${shPayCfg.commissionPercent}% ServiceHub fee, paid when the client confirms the job is done.` : "";
+  out.textContent = shPayCfg.escrow && v > 0 ? `You'll receive ${shKES(shNet(v))} on ${shWallet()} after the ${shPayCfg.commissionPercent}% ServiceHub fee, paid when the client confirms the job is done.` : "";
 });

@@ -84,12 +84,12 @@ router.post("/escrow/:jobId/pay", verifyJWT, async (req, res) => {
   try {
     const jobDoc = await firebase.db.collection(firebase.COLLECTIONS.JOBS).doc(req.params.jobId).get();
     if (!jobDoc.exists) return res.status(404).json({ success: false, message: "Job not found" });
-    const r = await escrow.startPayment(jobDoc, req.user, req.body && req.body.phone);
+    const r = await escrow.startPayment(jobDoc, req.user, req.body && req.body.phone, req.body && req.body.method);
     if (!r.ok) return res.status(r.code || 400).json({ success: false, message: r.message });
-    return res.json({ success: true, message: r.message, paymentId: r.paymentId, checkoutRequestId: r.checkoutRequestId });
+    return res.json({ success: true, message: r.message, paymentId: r.paymentId, method: r.method });
   } catch (error) {
     console.error("Escrow pay error:", (error.response && JSON.stringify(error.response.data)) || error.message);
-    return res.status(500).json({ success: false, message: "Could not start the M-Pesa payment. Please try again." });
+    return res.status(500).json({ success: false, message: "Could not start the payment. Please try again." });
   }
 });
 
@@ -108,7 +108,7 @@ router.get("/escrow/:jobId", verifyJWT, async (req, res) => {
     const p = payDoc ? payDoc.data() : null;
     const mine = req.user.uid === job.clientId;
     return res.json({ success: true, jobStatus: (await jobDoc.ref.get()).data().status, payment: p && {
-      status: p.status, amount: p.amount, commission: mine ? undefined : p.commission, providerAmount: p.providerAmount,
+      status: p.status, method: p.method || "mpesa", amount: p.amount, commission: mine ? undefined : p.commission, providerAmount: p.providerAmount,
       mpesaReceiptNumber: mine ? p.mpesaReceiptNumber : undefined, heldAt: p.heldAt || null, releasedAt: p.releasedAt || null,
       payoutAt: p.payoutAt || null, payoutReceipt: mine ? undefined : p.payoutReceipt || null, refundAt: p.refundAt || null,
       disputed: !!p.disputed, resultDesc: p.status === "failed" ? p.resultDesc || null : undefined,
@@ -131,6 +131,26 @@ router.post("/mpesa/b2c/result/:token", async (req, res) => {
 router.post("/mpesa/b2c/timeout/:token", async (req, res) => {
   if (!b2cGuard(req, res)) return;
   try { const r = mpesa.parseB2CResult(req.body); await escrow.b2cResult({ ...r, success: false, resultDesc: r.resultDesc || "M-Pesa timed out" }); } catch (e) { console.error("B2C timeout error:", e.message); }
+});
+
+// Airtel Money callback (set this URL in the Airtel developer portal). Nothing is trusted from the body:
+// the payment is confirmed by asking Airtel for the transaction status.
+router.post("/airtel/callback", async (req, res) => {
+  res.json({ status: "received" });
+  try {
+    const cb = require("../services/airtel").parseCallback(req.body);
+    if (!cb.id) return;
+    const r = await escrow.confirmByAirtelId(cb.id, { airtelMoneyId: cb.airtelMoneyId });
+    if (r !== null) return;
+    // Not a collection: maybe a payout or refund we sent
+    const snap = await firebase.db.collection(firebase.COLLECTIONS.PAYMENTS).where("airtelPayoutId", "==", cb.id).limit(1).get();
+    if (snap.empty) return;
+    const d = snap.docs[0], p = d.data();
+    if (!/processing$/.test(p.status)) return;
+    const st = await require("../services/airtel").disburseStatus(cb.id);
+    if (st.status === "TS") await escrow.finishPayout(d.ref, p, true, st.airtelMoneyId || cb.id, "");
+    else if (st.status === "TF") await escrow.finishPayout(d.ref, p, false, null, st.message || "Airtel payment failed");
+  } catch (e) { console.error("Airtel callback error:", e.message); }
 });
 
 module.exports = router;
