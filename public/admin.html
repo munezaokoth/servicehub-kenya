@@ -101,6 +101,7 @@ h2{font-size:1.1rem;margin:22px 0 10px}
     <button data-tab="users"><i class="fas fa-users"></i> Users</button>
     <button data-tab="jobs"><i class="fas fa-briefcase"></i> Jobs</button>
     <button data-tab="payments"><i class="fas fa-shield-alt"></i> Payments<span class="badge hidden" id="pay-badge"></span></button>
+    <button data-tab="vacancies"><i class="fas fa-user-tie"></i> Vacancies<span class="badge hidden" id="vac-badge"></span></button>
     <button data-tab="messages"><i class="fas fa-envelope"></i> Messages<span class="badge hidden" id="msg-badge"></span></button>
   </nav>
   </div>
@@ -156,10 +157,12 @@ h2{font-size:1.1rem;margin:22px 0 10px}
   $("#logout").onclick = () => { try { localStorage.removeItem("sh_token"); } catch (e) {} token = null; showLogin("Signed out."); };
   $("#tabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-tab]"); if (b) go(b.dataset.tab); });
 
+  window.adminKit = { api: (p, o) => api(p, o), main: () => main(), drawer: (h) => drawer(h), toast: (t) => toast(t), esc: (s) => esc(s), kes: (n) => kes(n), when: (d) => when(d), loading: () => loading(), token: () => token };
+
   function go(t) {
     tab = t;
     document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === t));
-    ({ overview, users, jobs, payments, messages })[t]();
+    ({ overview, users, jobs, payments, messages, vacancies: () => window.adminVacancies && window.adminVacancies() })[t]();
     window.scrollTo(0, 0);
   }
   const main = () => $("#main");
@@ -401,5 +404,6 @@ h2{font-size:1.1rem;margin:22px 0 10px}
   start();
 })();
 </script>
+<script src="/admin-vacancies.js"></script>
 </body>
 </html>

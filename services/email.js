@@ -233,6 +233,9 @@ async function sendQuoteAcceptedEmail({ providerEmail, providerName, job, amount
   });
 }
 
+async function sendVacancyNoticeEmail({ to, subject, title, html }) {
+  return sendEmail({ to, subject, html: wrapTemplate(title, html) });
+}
 module.exports = {
   sendWelcomeEmail,
   sendPasswordResetEmail,
@@ -241,4 +244,5 @@ module.exports = {
   sendJobAlertEmail,
   sendPaymentConfirmationEmail,
   sendQuoteAcceptedEmail,
+  sendVacancyNoticeEmail,
 };

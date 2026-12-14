@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Vacancies | ServiceHub Kenya</title>
+  <meta name="description" content="Free job vacancies in Kenya, posted by employers and checked by ServiceHub. Apply once and ServiceHub's HR team recommends the best candidates to the employer.">
+  <link rel="canonical" href="https://servicehub.co.ke/vacancies">
+  <link rel="icon" href="/icons/icon-192.png">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <style>
+    :root { --blue:#1d4ed8; --navy:#0f2a4a; --green:#15803d; --red:#b91c1c; --amber:#b45309; --line:#e2e8f0; --muted:#64748b; --text:#0f172a; --bg:#f5f7fb; }
+    *{box-sizing:border-box}
+    body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);font-size:15px;line-height:1.45}
+    a{color:var(--blue)}
+    header.top{background:var(--navy);color:#fff;display:flex;align-items:center;gap:12px;padding:12px clamp(14px,3vw,28px)}
+    header.top a.brand{color:#fff;text-decoration:none;display:flex;align-items:center;gap:10px;font-weight:800}
+    header.top img{width:34px;height:34px;border-radius:9px;background:#fff}
+    header.top .sp{flex:1}
+    header.top a.back{color:#fff;opacity:.85;font-size:.9rem;text-decoration:none}
+    main{max-width:1040px;margin:0 auto;padding:clamp(14px,3vw,28px)}
+    h1{margin:0 0 4px;font-size:1.6rem}
+    .lead{color:var(--muted);margin:0 0 18px}
+    .tabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 16px}
+    .tabs button{border:0;background:#fff;border:1px solid var(--line);padding:9px 14px;border-radius:999px;font-weight:700;color:var(--muted);cursor:pointer}
+    .tabs button.on{background:var(--blue);color:#fff;border-color:var(--blue)}
+    .bar{display:grid;grid-template-columns:2fr 1fr 1fr 1fr auto;gap:8px;margin-bottom:16px}
+    @media (max-width:760px){.bar{grid-template-columns:1fr 1fr}.bar .q{grid-column:1/-1}}
+    input,select,textarea{width:100%;padding:10px 12px;border:1.5px solid var(--line);border-radius:10px;font:inherit;background:#fff;color:var(--text)}
+    textarea{min-height:90px;resize:vertical}
+    input:focus,select:focus,textarea:focus{outline:none;border-color:var(--blue)}
+    label{display:block;font-weight:600;font-size:.85rem;margin:12px 0 6px}
+    .row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+    @media (max-width:640px){.row{grid-template-columns:1fr}}
+    .btn{border:0;border-radius:10px;padding:10px 14px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;font-size:.9rem;text-decoration:none;white-space:nowrap}
+    .btn.pri{background:var(--blue);color:#fff}.btn.ok{background:var(--green);color:#fff}.btn.danger{background:var(--red);color:#fff}.btn.ghost{background:#eef2f8;color:var(--text)}
+    .btn:disabled{opacity:.6;cursor:default}
+    .btn.block{width:100%;margin-top:16px;padding:12px}
+    .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:12px}
+    .card h3{margin:0 0 4px;font-size:1.05rem}
+    .meta{display:flex;flex-wrap:wrap;gap:6px 14px;color:var(--muted);font-size:.85rem;margin-top:6px}
+    .meta i{margin-right:4px}
+    .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+    .chip{display:inline-block;background:#eef2f8;color:var(--text);border-radius:999px;padding:3px 10px;font-size:.78rem;font-weight:600}
+    .chip.g{background:#dcfce7;color:var(--green)}.chip.b{background:#dbeafe;color:var(--blue)}.chip.a{background:#fef3c7;color:var(--amber)}.chip.r{background:#fee2e2;color:var(--red)}
+    .acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+    .empty{text-align:center;color:var(--muted);padding:40px 12px}
+    .notice{background:#fff;border:1px solid var(--line);border-left:4px solid var(--blue);border-radius:10px;padding:12px 14px;margin:0 0 14px;color:var(--text)}
+    .notice.warn{border-left-color:var(--amber)}
+    .err{color:var(--red);font-size:.9rem;margin-top:10px;min-height:1.2em}
+    .hidden{display:none!important}
+    .dim{position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:50}
+    .sheet{position:fixed;left:50%;top:4vh;transform:translateX(-50%);width:min(680px,94vw);max-height:92vh;overflow:auto;background:#fff;border-radius:16px;padding:20px;z-index:51;box-shadow:0 20px 60px rgba(0,0,0,.3)}
+    .sheet h2{margin:0 0 6px;font-size:1.25rem}
+    .sheet .x{position:absolute;right:12px;top:12px}
+    .kv{display:grid;grid-template-columns:140px 1fr;gap:6px 12px;font-size:.92rem;margin:12px 0}
+    @media (max-width:520px){.kv{grid-template-columns:1fr}}
+    .kv dt{color:var(--muted)}.kv dd{margin:0}
+    .desc{white-space:pre-wrap;background:#f8fafc;border-radius:10px;padding:12px;margin-top:10px;font-size:.95rem}
+    .check{display:flex;gap:10px;align-items:flex-start;font-size:.9rem;margin-top:14px;font-weight:500}
+    .check input{width:auto;margin-top:4px}
+    .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--navy);color:#fff;padding:12px 18px;border-radius:10px;z-index:80;box-shadow:0 10px 30px rgba(0,0,0,.25);max-width:92vw}
+    .hint{color:var(--muted);font-size:.82rem;margin-top:4px}
+  </style>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/"><img src="/icons/icon-192.png" alt="">ServiceHub Kenya</a>
+    <span class="sp"></span>
+    <a class="back" href="/"><i class="fas fa-arrow-left"></i> Back to ServiceHub</a>
+  </header>
+
+  <main>
+    <h1>Vacancies</h1>
+    <p class="lead">Free to post. Every vacancy is checked by ServiceHub first. Apply once, and our HR team recommends the best candidates to the employer.</p>
+
+    <div class="tabs" id="tabs">
+      <button data-tab="browse" class="on"><i class="fas fa-search"></i> Browse</button>
+      <button data-tab="post"><i class="fas fa-bullhorn"></i> Post a vacancy</button>
+      <button data-tab="mine" id="tab-mine"><i class="fas fa-building"></i> My vacancies</button>
+      <button data-tab="applications" id="tab-apps"><i class="fas fa-file-alt"></i> My applications</button>
+    </div>
+
+    <section id="v-browse">
+      <div class="bar">
+        <input class="q" id="f-q" placeholder="Search job title, company or keyword" aria-label="Search">
+        <select id="f-county" aria-label="County"><option value="">All counties</option></select>
+        <select id="f-category" aria-label="Category"><option value="">All categories</option></select>
+        <select id="f-type" aria-label="Type of employment">
+          <option value="">Any type</option>
+          <option value="full-time">Full-time</option>
+          <option value="part-time">Part-time</option>
+          <option value="contract">Contract</option>
+          <option value="temporary">Temporary</option>
+          <option value="internship">Internship</option>
+          <option value="casual">Casual</option>
+        </select>
+        <button class="btn pri" id="f-go"><i class="fas fa-search"></i> Search</button>
+      </div>
+      <div id="list"></div>
+    </section>
+
+    <section id="v-post" class="hidden">
+      <div id="post-notice" class="notice hidden"></div>
+      <div id="post-signin" class="notice warn hidden">To post a vacancy, <a href="/">sign in on the home page</a>, then come back here.</div>
+      <form id="post-form" novalidate>
+        <input type="hidden" id="p-id">
+        <h2 style="margin:6px 0 0;font-size:1.15rem">The job</h2>
+        <label for="p-title">Job title</label>
+        <input id="p-title" maxlength="120" placeholder="e.g. Accounts assistant">
+        <div class="row">
+          <div><label for="p-category">Category</label><select id="p-category"></select></div>
+          <div><label for="p-type">Type of employment</label>
+            <select id="p-type">
+              <option value="full-time">Full-time</option><option value="part-time">Part-time</option>
+              <option value="contract">Contract</option><option value="temporary">Temporary</option>
+              <option value="internship">Internship</option><option value="casual">Casual</option>
+            </select></div>
+        </div>
+        <div class="row">
+          <div><label for="p-county">County</label><select id="p-county"></select></div>
+          <div><label for="p-subcounty">Town or area (optional)</label><input id="p-subcounty" maxlength="60"></div>
+        </div>
+        <div class="row">
+          <div><label for="p-positions">Number of positions</label><input id="p-positions" type="number" min="1" max="500" value="1"></div>
+          <div><label for="p-deadline">Application deadline (optional)</label><input id="p-deadline" type="date"></div>
+        </div>
+        <div class="row">
+          <div><label for="p-smin">Lowest salary, KES (optional)</label><input id="p-smin" type="number" min="0" inputmode="numeric"></div>
+          <div><label for="p-smax">Highest salary, KES (optional)</label><input id="p-smax" type="number" min="0" inputmode="numeric"></div>
+        </div>
+        <label for="p-desc">What the job involves</label>
+        <textarea id="p-desc" maxlength="4000" placeholder="Describe the duties, working hours and what a good candidate does."></textarea>
+        <label for="p-req">Requirements (optional)</label>
+        <textarea id="p-req" maxlength="2000" placeholder="Education, experience, licences, languages."></textarea>
+
+        <h2 style="margin:22px 0 0;font-size:1.15rem">The company</h2>
+        <label for="p-company">Company or organisation name</label>
+        <input id="p-company" maxlength="120">
+        <label for="p-reg">Business registration number or KRA PIN</label>
+        <input id="p-reg" maxlength="30" placeholder="e.g. P051234567K">
+        <p class="hint">ServiceHub uses this to check the company before the vacancy goes live. It is never shown to job seekers.</p>
+        <div class="row">
+          <div><label for="p-phone">Contact phone</label><input id="p-phone" inputmode="tel" placeholder="07xx xxx xxx"></div>
+          <div><label for="p-email">Contact email (optional)</label><input id="p-email" type="email"></div>
+        </div>
+        <label for="p-web">Website (optional)</label>
+        <input id="p-web" placeholder="yourcompany.co.ke">
+        <div class="err" id="post-err"></div>
+        <button class="btn pri block" id="post-btn" type="submit"><i class="fas fa-paper-plane"></i> Send for checking</button>
+        <button class="btn ghost block hidden" id="post-cancel" type="button">Cancel changes</button>
+      </form>
+    </section>
+
+    <section id="v-mine" class="hidden">
+      <div id="mine-list"></div>
+    </section>
+
+    <section id="v-apps" class="hidden">
+      <div id="apps-list"></div>
+    </section>
+  </main>
+
+  <script src="/vacancies.js"></script>
+</body>
+</html>

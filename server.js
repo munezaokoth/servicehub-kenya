@@ -58,7 +58,7 @@ app.use((req, res, next) => { res.setHeader("Permissions-Policy", "geolocation=(
 app.use(cors({ origin: allowedOrigin, methods: ["GET","POST","PUT","DELETE","PATCH","OPTIONS"], allowedHeaders: ["Content-Type","Authorization"], credentials: true }));
 app.use(morgan("tiny"));
 // Photos are sent as data: they need bigger request bodies; everything else is capped at 1 MB
-app.use(["/api/chat", "/api/listings", "/api/jobs", "/api/users", "/api/quotes"], express.json({ limit: "8mb" }));
+app.use(["/api/chat", "/api/listings", "/api/jobs", "/api/users", "/api/quotes", "/api/vacancies"], express.json({ limit: "8mb" }));
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 // Remove HTML from everything users submit (names, job titles, messages, reviews...)
@@ -101,8 +101,10 @@ app.use("/api/chat",     chatRoutes);
 app.use("/api/contact",  contactLimiter, contactRoutes);
 app.use("/api/users",    userRoutes);
 app.use("/api/calls",    callRoutes);
+app.use("/api/admin", require("./routes/vacancy-admin"));
 app.use("/api/admin",    adminRoutes);
 app.use("/api/listings", listingRoutes);
+app.use("/api/vacancies", require("./routes/vacancies"));
 app.get("/api", (req, res) => res.json({ name: "ServiceHub Kenya API", status: "running", version: "2.0.0" }));
 app.use("/api", (req, res) => res.status(404).json({ success: false, message: `Route ${req.method} ${req.originalUrl} not found` }));
 
